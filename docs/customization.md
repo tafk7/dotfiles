@@ -143,6 +143,9 @@ These untracked files keep machine-specific settings out of the repo:
   them run once per shell tree, including agents' `bash -lc`, `zsh -c` and
   SSH command shells. Both `reload` and `reload --soft` reread the main file
   and fragments. An allowed `.envrc` still wins over these machine settings.
+  With Bash `failglob` or Zsh `csh_null_glob` enabled, `reload --soft` can emit
+  a "no match" diagnostic when there are no matching fragments; the remaining
+  startup continues. The default glob options are quiet.
 - `~/.shell.local`: sourced near the end of interactive startup in both shells.
   Gate shell-specific syntax on `$ZSH_VERSION` or `$BASH_VERSION`.
 - `~/.shell.local.d/*.sh`: sourced in filename order after `~/.shell.local`.

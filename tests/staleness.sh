@@ -52,8 +52,39 @@ report --sweep >/dev/null
 # A hand edit after a shell loaded: possibly stale.
 printf 'alias x=y\n' > "$HOME/.shell.local"
 touch -d "@$(( $(date +%s) + 100 ))" "$HOME/.shell.local"
-[[ "$(report)" == *"possibly stale: ~/.shell.local or ~/.shell.env changed after they loaded: pids"*"$fresh_shell"* ]] \
+[[ "$(report)" == *"possibly stale:"*"changed after they loaded: pids"*"$fresh_shell"* ]] \
     || fail "a hand edit was not reported: $(report)"
+
+# Directory mtime catches creation/deletion; file mtime catches in-place edits
+# even when the directory itself is older. A symlink follows its source file.
+before=$(( $(date +%s) - 100 ))
+after=$(( $(date +%s) + 100 ))
+touch -d "@$before" "$HOME/.shell.local"
+expect_fragment_stale() {
+    local out
+    out="$(report)"
+    [[ "$out" == *"possibly stale:"*"~/.shell.env.d"*"pids"*"$fresh_shell"* ]] \
+        || fail "$1 was not reported: $out"
+}
+[[ "$(report)" == *"all current"* ]] || fail "a fresh shell was stale"
+mkdir "$HOME/.shell.env.d"
+touch -d "@$after" "$HOME/.shell.env.d"
+expect_fragment_stale "a newly created env fragment directory"
+printf 'export FRAGMENT_FLAG=1\n' > "$HOME/.shell.env.d/10-machine.sh"
+touch -d "@$after" "$HOME/.shell.env.d/10-machine.sh"
+touch -d "@$before" "$HOME/.shell.env.d"
+expect_fragment_stale "an edited env fragment"
+touch -d "@$before" "$HOME/.shell.env.d/10-machine.sh"
+[[ "$(report)" == *"all current"* ]] || fail "old fragments made a shell stale"
+printf 'export FRAGMENT_FLAG=2\n' > "$TEST_ROOT/linked-env"
+ln -s "$TEST_ROOT/linked-env" "$HOME/.shell.env.d/20-linked.sh"
+touch -h -d "@$before" "$HOME/.shell.env.d/20-linked.sh"
+touch -d "@$before" "$HOME/.shell.env.d"
+touch -d "@$after" "$TEST_ROOT/linked-env"
+expect_fragment_stale "an edited symlink target"
+rm "$HOME/.shell.env.d/10-machine.sh" "$HOME/.shell.env.d/20-linked.sh"
+touch -d "@$after" "$HOME/.shell.env.d"
+expect_fragment_stale "a removed env fragment"
 
 # fake_program PATH: a process named after PATH's file. A script, not a copy
 # of sleep: where coreutils is one multicall binary (Ubuntu 26.04's uutils),

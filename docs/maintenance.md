@@ -59,7 +59,8 @@ variable is reported, not changed; then `~/.tmux.conf` is sourced, the badge
 rewired, and the theme applied. A server older than the installed tmux is a
 health finding. It then reports staleness from persistent state: shells that
 loaded before the last change to shell startup (a soft reload stays stale),
-shells possibly stale after a hand edit of `~/.shell.local` or `~/.shell.env`,
+shells possibly stale after a hand edit of `~/.shell.local`, `~/.shell.env` or
+`~/.shell.env.d` (its directory or `*.sh` files),
 and programs started before their binary or settings changed. Apply ends with
 one refresh (`--no-refresh` skips it), and setup leaves tmux and the theme to
 it.

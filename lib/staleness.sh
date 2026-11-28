@@ -3,8 +3,8 @@
 # change events live in state (change_record, lib/state.sh) and each shell's
 # load record under $XDG_RUNTIME_DIR (shell/staleness.sh), so a second refresh
 # still lists what has not restarted. A change dotfiles did not make (a hand
-# edit of ~/.shell.local or ~/.shell.env) has no event, so shells loaded before
-# it are "possibly stale". Prints outcome records (lib/outcomes.sh).
+# edit of ~/.shell.local, ~/.shell.env or its fragments) has no event, so shells
+# loaded before it are "possibly stale". Prints outcome records (lib/outcomes.sh).
 
 [[ -n "${_DOTFILES_STALENESS_LOADED:-}" ]] && return 0
 _DOTFILES_STALENESS_LOADED=1
@@ -44,11 +44,19 @@ proc_start_ticks() {
 staleness_report() {
     local sweep="${1:-}" section=Running dir="${XDG_RUNTIME_DIR:-}/dotfiles/shells"
     local record name pid start loaded mode event="" reason="" tracked=0 file
+    local local_mtime=0 modified
     local -a stale=() soft=() possibly=()
     if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
         outcome advisory "$section" shells "not tracked: XDG_RUNTIME_DIR is unset"
     else
         IFS=$'\t' read -r _ event reason < <(change_line shell 2>/dev/null || true) || true
+        # Check local inputs once per report. The directory catches additions
+        # and removals; regular files (following symlinks) catch in-place edits.
+        for file in "$HOME/.shell.local" "$HOME/.shell.env" "$HOME/.shell.env.d" "$HOME"/.shell.env.d/*.sh; do
+            [[ -f "$file" || ( "$file" == "$HOME/.shell.env.d" && -d "$file" ) ]] || continue
+            modified="$(stat -L -c %Y -- "$file" 2>/dev/null)" || continue
+            if (( modified > local_mtime )); then local_mtime=$modified; fi
+        done
         for record in "$dir"/*; do
             [[ -f "$record" ]] || continue
             name="${record##*/}" pid="${name%%-*}" start="${name#*-}"
@@ -62,16 +70,14 @@ staleness_report() {
                 if [[ "$mode" == soft ]]; then soft+=("$pid"); else stale+=("$pid"); fi
                 continue
             fi
-            for file in "$HOME/.shell.local" "$HOME/.shell.env"; do
-                [[ -f "$file" ]] && (( $(stat -c %Y "$file") > loaded )) && { possibly+=("$pid"); break; }
-            done
+            (( local_mtime <= loaded )) || possibly+=("$pid")
         done
         (( ${#stale[@]} == 0 )) || outcome advisory "$section" shells \
             "${#stale[@]} loaded before the last change to shell startup ($reason); reload them: pids ${stale[*]}"
         (( ${#soft[@]} == 0 )) || outcome advisory "$section" shells \
             "${#soft[@]} soft-reloaded after the last change, which cannot remove old definitions; reload them: pids ${soft[*]}"
         (( ${#possibly[@]} == 0 )) || outcome advisory "$section" shells \
-            "${#possibly[@]} possibly stale: ~/.shell.local or ~/.shell.env changed after they loaded: pids ${possibly[*]}"
+            "${#possibly[@]} possibly stale: ~/.shell.local, ~/.shell.env or ~/.shell.env.d changed after they loaded: pids ${possibly[*]}"
         (( ${#stale[@]} + ${#soft[@]} + ${#possibly[@]} > 0 )) || outcome ok "$section" shells "$tracked tracked, all current"
     fi
 

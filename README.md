@@ -313,6 +313,8 @@ Machine-specific settings go in these files. None of them are tracked.
 
 - `~/.shell.env`: environment for every shell, agents' included, such as
   `PROJECTS_DIRS` or `EDITOR`.
+- `~/.shell.env.d/*.sh`: environment and PATH fragments, loaded in filename
+  order after `~/.shell.env`, agents' included.
 - `~/.shell.local` and `~/.shell.local.d/*.sh`: aliases, functions, prompt,
   and secrets, for interactive shells only.
 - `~/.gitconfig.local`: Git identity and commit signing.
