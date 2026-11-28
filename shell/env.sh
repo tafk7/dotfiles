@@ -5,8 +5,8 @@
 # Owned variables (EDITOR, PROJECTS_DIRS, RIPGREP_CONFIG_PATH here; PAGER and
 # LESS in entry/profile.sh) resolve in layers, each overriding the one before:
 # the repo defaults below, assigned regardless of inherited values; then
-# ~/.shell.env, sourced at the end of this file; then direnv, which
-# shell/env-runtime.sh applies afterwards.
+# ~/.shell.env and ~/.shell.env.d/*.sh, sourced at the end of this file;
+# then direnv, which shell/env-runtime.sh applies afterwards.
 #
 # The guard is exported so child shells inherit the composed environment
 # instead of re-prepending the same directories at every nesting level.
@@ -157,9 +157,25 @@ fi
 # Machine settings
 # ==============================================================================
 
-# ~/.shell.env overrides the defaults above for every shell that reads Layer 0,
-# agents' non-interactive shells included. Environment only; aliases, functions,
-# and prompt settings belong in ~/.shell.local.
+# ~/.shell.env and its numbered fragments override the defaults above for every
+# shell that reads Layer 0, agents' non-interactive shells included. Environment
+# only (exports, PATH); no aliases, functions, output or prompts. Interactive
+# settings belong in ~/.shell.local.
 if [[ -r "$HOME/.shell.env" ]]; then
     source "$HOME/.shell.env"
 fi
+
+# Keep sourcing at the caller's scope, as with ~/.shell.env. Glob order is
+# filename order; an absent or empty directory is fine in both Bash and Zsh.
+_dotfiles_env_nomatch=0
+if [[ -n "${ZSH_VERSION:-}" ]] && [[ -o nomatch ]]; then
+    _dotfiles_env_nomatch=1
+    unsetopt nomatch
+fi
+_dotfiles_env_fragments=("$HOME"/.shell.env.d/*.sh)
+if (( _dotfiles_env_nomatch )); then setopt nomatch; fi
+for _dotfiles_env_fragment in "${_dotfiles_env_fragments[@]}"; do
+    [[ ! -f "$_dotfiles_env_fragment" || ! -r "$_dotfiles_env_fragment" ]] \
+        || source "$_dotfiles_env_fragment"
+done
+unset _dotfiles_env_fragment _dotfiles_env_fragments _dotfiles_env_nomatch

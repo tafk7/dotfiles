@@ -2,7 +2,7 @@
 # ~/.profile: login baseline. Must stay POSIX: dash/sh read it too.
 #
 # Part 1 (all shells):    locale, XDG, TERM, PAGER.
-# Part 2 (bash/zsh only): shell/env.sh (with ~/.shell.env), then
+# Part 2 (bash/zsh only): shell/env.sh (with ~/.shell.env and ~/.shell.env.d), then
 #                         shell/env-runtime.sh (direnv).
 #
 # Never sources bashrc/zshrc; ~/.bash_profile and zsh's own startup do that.

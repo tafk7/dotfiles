@@ -21,17 +21,20 @@ for file in .shell.local .bashrc .bash_profile .profile .zshrc; do
     printf 'touch "%s/startup-ran"\n' "$TEST_ROOT" > "$HOME/$file"
 done
 printf 'export PROJECTS_DIRS="$HOME/mine"\nexport PATH="$HOME/machine-bin:$PATH"\n' > "$HOME/.shell.env"
+mkdir -p "$HOME/.shell.env.d"
+printf 'export PROJECTS_DIRS="$HOME/fragment-projects"\nexport PATH="$HOME/fragment-bin${PATH:+:$PATH}"\n' > "$HOME/.shell.env.d/10-machine.sh"
 mkdir -p "$HOME/go/bin" "$HOME/machine-bin"
 
 PRODUCED="$(EDITOR=bogus PAGER=most XDG_CONFIG_HOME="$TEST_ROOT/custom-config" env_produce "$ROOT")"
 [[ ! -e "$TEST_ROOT/direnv-ran" && ! -e "$TEST_ROOT/startup-ran" ]] || fail "the producer ran direnv or a user startup file"
-assert_eq "$(value PROJECTS_DIRS)" "$HOME/mine" "a machine override in ~/.shell.env"
+assert_eq "$(value PROJECTS_DIRS)" "$HOME/fragment-projects" "a machine fragment overrides ~/.shell.env"
 [[ "$(value EDITOR)" != bogus && "$(value PAGER)" == less ]] || fail "an inherited owned value leaked: $PRODUCED"
 assert_eq "$(value DOTFILES_DIR)" "$ROOT" "the checkout"
 assert_eq "$(value GOPATH)" "$HOME/go" "GOPATH while ~/go exists"
 segments="$(value PATH)"
 [[ ":$segments:" == *":$HOME/machine-bin:"* && ":$segments:" == *":$HOME/go/bin:"* && ":$segments:" == *":$ROOT/bin:"* ]] \
     || fail "PATH segments: $segments"
+[[ "$segments" == "$HOME/fragment-bin:"* ]] || fail "the producer missed the fragment's PATH precedence: $segments"
 [[ ":$segments:" != *":/usr/bin:"* ]] || fail "the base PATH counted as dotfiles' segments: $segments"
 # Respected variables keep their inherited values, so none is published.
 ! grep -q '^-\?XDG_CONFIG_HOME' <<< "$PRODUCED" || fail "a respected variable was published"

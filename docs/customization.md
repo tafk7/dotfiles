@@ -135,6 +135,14 @@ These untracked files keep machine-specific settings out of the repo:
   for `EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`, `PAGER`, and `LESS`;
   an allowed `.envrc` overrides it in turn. Keep it to plain `export`
   lines: it runs in startup-critical, non-interactive shells.
+- `~/.shell.env.d/*.sh`: optional environment fragments, sourced in filename
+  order after `~/.shell.env` in Bash and Zsh. Only readable regular files
+  (or symlinks to them) are sourced; missing or empty directories are fine.
+  These share the environment-only contract: exports and PATH, with no
+  functions, aliases, output or prompts. The exported Layer 0 guard makes
+  them run once per shell tree, including agents' `bash -lc`, `zsh -c` and
+  SSH command shells. Both `reload` and `reload --soft` reread the main file
+  and fragments. An allowed `.envrc` still wins over these machine settings.
 - `~/.shell.local`: sourced near the end of interactive startup in both shells.
   Gate shell-specific syntax on `$ZSH_VERSION` or `$BASH_VERSION`.
 - `~/.shell.local.d/*.sh`: sourced in filename order after `~/.shell.local`.
@@ -153,15 +161,29 @@ These untracked files keep machine-specific settings out of the repo:
 # ~/.shell.env
 export PROJECTS_DIRS="$HOME/work/acme:$HOME/projects"
 
+# ~/.shell.env.d/10-path.sh (create the directory and file locally)
+export PATH="$HOME/example/bin${PATH:+:$PATH}"
+
 # ~/.shell.local
 export CODEX_DEFAULT_PROFILE=work     # an explicit -p/--profile still wins
 ```
 
-The rule: what a program or agent needs goes in `~/.shell.env`; what only a
-prompt needs goes in `~/.shell.local`. Secrets stay in `~/.shell.local` unless
-agents should have them. `~/.shell.local` and its fragments are interactive
+Prepend PATH as in the example: startup's PATH cleanup keeps the first
+occurrence, so the directory wins even if it was already inherited later on
+PATH. Reload rereads the fragment and removes duplicates; nested shells inherit
+the exported PATH and skip recomposition. Reload preserves inherited exports
+and PATH entries, so deleting a fragment does not undo its previous settings;
+remove those values from the environment or start a session with a fresh
+environment to retire them. `dotfiles verify` checks the resulting agent shell
+for functions, aliases, `BASH_ENV` and duplicate PATH entries. The optional
+directory is machine-owned and has no separate status or verification entry.
+
+The rule: what a program or agent needs goes in `~/.shell.env` or its
+fragments; what only a prompt needs goes in `~/.shell.local`. Secrets stay in
+`~/.shell.local` unless agents should have them. `~/.shell.local` and its fragments are interactive
 hooks; services, desktop applications, and plain non-interactive shells do not
-read them. Plain `bash -c` reads neither file.
+read them. Plain `bash -c` reads no startup files and inherits the environment
+its parent composed.
 
 Employer- or account-specific helpers belong in `~/.shell.local`. A clone
 function there pinned to a second GitHub account can be deleted once you use

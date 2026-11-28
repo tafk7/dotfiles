@@ -7,7 +7,8 @@ platform, and architecture are separate decisions.
 ## Runtime layers
 
 ```text
-Layer 0: entry/profile.sh -> shell/env.sh -> ~/.shell.env -> shell/env-runtime.sh
+Layer 0: entry/profile.sh -> shell/env.sh -> ~/.shell.env -> ~/.shell.env.d/*.sh
+         -> shell/env-runtime.sh
   locale, XDG paths, PATH, editor, machine settings, project environment
   safe for startup-reading non-interactive Bash and Zsh
 
@@ -46,9 +47,18 @@ uses the linked checkout.
 Variables dotfiles owns (`EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`,
 `PAGER`, `LESS`, and the telemetry switches `GH_TELEMETRY=false` and
 `PI_TELEMETRY=0`) resolve in three layers, each overriding the one before: the
-repo default, `~/.shell.env`, then an allowed `.envrc`. An inherited value
+repo default, `~/.shell.env` followed by `~/.shell.env.d/*.sh` in filename
+order, then an allowed `.envrc`. An inherited value
 never wins over them, so a changed default reaches the next shell that
 computes Layer 0.
+
+The optional machine fragment directory accepts readable regular `*.sh` files
+(including symlinks to such files). Like `~/.shell.env`, fragments run once per
+shell tree through the exported `_DOTFILES_ENV_LOADED` guard. They contain only
+environment setup (exports and PATH), with no functions, aliases, output or
+prompts. Both `reload` and `reload --soft` clear the guard and reread them.
+Startup deduplicates PATH, retaining the first occurrence; see the
+[PATH fragment example](customization.md#local-overrides).
 
 Project activation follows shell startup semantics: `zsh -c` refreshes direnv
 through `.zshenv`; plain `bash -c` reads no dotfiles and inherits its parent's
