@@ -2,9 +2,9 @@
 # The environment dotfiles manages, computed without a login shell. Run by
 # env_produce (lib/environment.sh) as `bash --noprofile --norc` in a cleared
 # environment: it sources the POSIX baseline (Part 1 of entry/profile.sh) and
-# shell/env.sh, which ends with ~/.shell.env, and never direnv or any user
-# startup file. Prints one line per managed variable, NAME<TAB>VALUE when set
-# and -NAME when not, then PATH<TAB>SEGMENTS: the directories env.sh put in
+# shell/env.sh, which ends with ~/.shell.env and its fragments, and never
+# direnv or any user startup file. Prints one line per managed variable,
+# NAME<TAB>VALUE when set and -NAME when not, then PATH<TAB>SEGMENTS: the directories env.sh put in
 # front of the base PATH it was given.
 set -u
 [[ -n "${DOTFILES_DIR:-}" && -f "$DOTFILES_DIR/shell/env.sh" ]] || { echo "env-producer: no checkout at ${DOTFILES_DIR:-?}" >&2; exit 1; }

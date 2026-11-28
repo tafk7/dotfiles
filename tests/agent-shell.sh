@@ -17,6 +17,8 @@ ln -s "$ROOT/entry/bash_profile" "$HOME/.bash_profile"
 ln -s "$ROOT/entry/zshenv" "$HOME/.zshenv"
 ln -s "$ROOT/entry/zsh.sh" "$HOME/.zshrc"
 ln -s "$ROOT/entry/zprofile" "$HOME/.zprofile"
+mkdir -p "$HOME/.shell.env.d"
+printf 'export PATH="$HOME/fragment-bin${PATH:+:$PATH}"\n' > "$HOME/.shell.env.d/10-path.sh"
 
 state_before="$(fixture_snapshot "$TEST_ROOT")"
 

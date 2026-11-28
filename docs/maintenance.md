@@ -13,7 +13,8 @@ code and reconciling config/state (`./setup.sh --config` or a tier) are separate
 steps; preview the setup command with `--dry-run` first.
 
 The repository is public. Keep employer names and internal hosts in untracked
-files (`~/.shell.env`, `~/.shell.local`, `~/.gitconfig.local`). To have the
+files (`~/.shell.env`, `~/.shell.env.d/*.sh`, `~/.shell.local`,
+`~/.gitconfig.local`). To have the
 pre-commit hook enforce that, point `DOTFILES_DENYLIST` at an untracked file
 listing those words, one per line. Without the variable the hook (and the
 Claude invariant guard rules in `.agents/invariants.json`) read
@@ -52,13 +53,14 @@ run is in the setup log.
 server (`$TMUX`'s, else the one `DOTFILES_TMUX_SERVER` names, else the
 default): the global environment gets the managed variables from the
 environment producer (`lib/env-producer.sh`, which reads the repo defaults and
-`~/.shell.env` but never direnv or user startup files) and loses the load
-guards and last time's PATH segments; a session that overrides a managed
+`~/.shell.env` and its fragments but never direnv or user startup files) and
+loses the load guards and last time's PATH segments; a session that overrides a managed
 variable is reported, not changed; then `~/.tmux.conf` is sourced, the badge
 rewired, and the theme applied. A server older than the installed tmux is a
 health finding. It then reports staleness from persistent state: shells that
 loaded before the last change to shell startup (a soft reload stays stale),
-shells possibly stale after a hand edit of `~/.shell.local` or `~/.shell.env`,
+shells possibly stale after a hand edit of `~/.shell.local`, `~/.shell.env` or
+`~/.shell.env.d` (its directory or `*.sh` files),
 and programs started before their binary or settings changed. Apply ends with
 one refresh (`--no-refresh` skips it), and setup leaves tmux and the theme to
 it.

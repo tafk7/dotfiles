@@ -53,4 +53,12 @@ for kind in "${kinds[@]}"; do
     assert_eq "$(probe "$kind" "$TEST_ROOT/project")" "machine-editor|project|$default_less|$HOME/.ripgreprc|$local_only" "$kind project layer"
 done
 
+mkdir -p "$HOME/.shell.env.d"
+printf 'export EDITOR=fragment-editor\nexport PROJECTS_DIRS=fragment\n' > "$HOME/.shell.env.d/10-machine.sh"
+for kind in "${kinds[@]}"; do
+    local_only=""; [[ "$kind" == *interactive ]] && local_only=interactive
+    assert_eq "$(probe "$kind" "$TEST_ROOT/plain")" "fragment-editor|fragment|$default_less|$HOME/.ripgreprc|$local_only" "$kind machine fragment"
+    assert_eq "$(probe "$kind" "$TEST_ROOT/project")" "fragment-editor|project|$default_less|$HOME/.ripgreprc|$local_only" "$kind project over fragment"
+done
+
 printf 'environment-layers: ok\n'

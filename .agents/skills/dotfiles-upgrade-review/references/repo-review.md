@@ -33,8 +33,8 @@ of evaluating target-revision shell declarations.
 
 Machine-local sources to consider when affected:
 
-- `~/.shell.env`, `~/.shell.local`, `~/.shell.local.d/*.sh`: environment and
-  interactive overrides; inspect relevant PATH/tool roots and launch flags
+- `~/.shell.env`, `~/.shell.env.d/*.sh`, `~/.shell.local`,
+  `~/.shell.local.d/*.sh`: environment and interactive overrides; inspect relevant PATH/tool roots and launch flags
   without evaluating shell substitutions or executing commands.
 - `~/.gitconfig.local`, `${XDG_CONFIG_HOME:-$HOME/.config}/git/profiles/`, and
   includes: preserve identity, signing, credentials helpers, and per-repo

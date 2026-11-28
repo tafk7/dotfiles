@@ -7,7 +7,7 @@
 #
 # Sourced immediately after env.sh by entry/profile.sh (login and
 # non-interactive bash/zsh) and shell/init.sh (interactive shells), so an
-# allowed .envrc overrides the repo defaults and ~/.shell.env.
+# allowed .envrc overrides the repo defaults, ~/.shell.env and its fragments.
 
 # ==============================================================================
 # PATH hygiene
