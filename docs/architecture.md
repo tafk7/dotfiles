@@ -24,6 +24,12 @@ interactive Bash follows `.bashrc -> .profile`. A startup-reading
 non-interactive Bash stops after Layer 0; plain `bash -c` and Bash shebangs do
 not read these files.
 
+Interactive initialization consumes a shell-local marker from the profile,
+so each startup checks environment freshness once. The marker is never exported
+and is removed before loading interactive tools. Children still check their
+inputs; `reload` and `reload --soft` check again. Directly sourcing
+`shell/init.sh` without a pending profile handoff also checks freshness.
+
 Zsh always reads `.zshenv`, which loads Layer 0, and reads `.zshrc` only for
 interactive sessions. The POSIX baseline's `_DOTFILES_BASE_ENV` guard and the
 environment layer's `_DOTFILES_ENV_FINGERPRINT` are exported so nested shells

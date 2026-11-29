@@ -82,4 +82,8 @@ if [ -n "${BASH_VERSION:-}" ] || [ -n "${ZSH_VERSION:-}" ]; then
     # The only dedup non-interactive agent shells get; /etc/profile.d scripts
     # can append on every login shell.
     command -v _dotfiles_dedupe_path >/dev/null 2>&1 && _dotfiles_dedupe_path
+
+    # Hand off this startup's completed check to interactive initialization.
+    # Shell-local and consumed there: children still enter Layer 0 themselves.
+    case $- in *i*) _dotfiles_env_startup_checked=1 ;; esac
 fi
