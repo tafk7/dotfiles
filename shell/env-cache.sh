@@ -4,9 +4,9 @@
 # shellcheck disable=SC2154  # arrays populated by env-fingerprint.sh
 _dotfiles_env_store() (
     [[ -n "$_dotfiles_env_current" ]] || return 0
-    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v2"
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3"
     local stage file reference candidate metadata date i=0 slot nomatch=0
-    local pattern='^ref\.(0|[1-9][0-9]{0,9})\.-?[0-9]+\.[0-9]{9}\.[A-Za-z0-9]{10}\.[0-9]+$'
+    local pattern='^ref\.-?[0-9]+\.[0-9]+\.[A-Za-z0-9]+\.[0-9]+$'
     local -a references=() matches=()
     umask 077
     [[ -d "$cache" ]] || mkdir -p -- "$cache" 2>/dev/null || return 0
@@ -47,7 +47,7 @@ _dotfiles_env_store() (
         references+=("${reference##*/}")
         i=$(( i + 1 ))
     done
-    printf '%s\0' "$_dotfiles_env_input_names" "${references[@]}" > "$stage/index" || return 0
+    { printf '%s' "$_dotfiles_env_input_names"; printf '%s|' "${references[@]}"; } > "$stage/index" || return 0
     mv -fT -- "$stage/index" "$cache/current" 2>/dev/null || return 0
     return 0
 )

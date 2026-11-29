@@ -184,12 +184,12 @@ When migrating from the old once-per-tree guard, the inherited PATH becomes the
 first recorded base; use a fresh tree to retire entries it already contained.
 
 Startup checks a metadata-only cache under
-`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v2/`. Matching shells use builtins
+`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3/`. Matching shells use builtins
 and do not rewrite it; changed inputs rebuild its index and immutable timestamp
 references. A corrupt or deleted cache rebuilds automatically. It stores no
-fragment values. Files copied with preserved older mtimes still refresh, as do
-size changes with an unchanged mtime. An edit preserving both byte size and the
-exact nanosecond mtime needs `reload`. See the
+fragment values. Files copied with preserved older or newer mtimes still refresh.
+An edit preserving the exact nanosecond mtime is not detected until `reload` or
+a fresh process tree, even if its size changes. See the
 [cache design and races](architecture.md#runtime-layers) for details.
 
 An already-active direnv project defers machine-layer refreshes so project

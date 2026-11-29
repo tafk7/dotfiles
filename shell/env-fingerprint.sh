@@ -47,53 +47,38 @@ _dotfiles_env_fingerprint() {
     for file in "${fragments[@]}"; do
         [[ ! -f "$file" || ! -r "$file" ]] || inputs+=("$file")
     done
-    _dotfiles_env_current="v2|${#DOTFILES_DIR}:$DOTFILES_DIR|${#HOME}:$HOME|$revision|"
+    _dotfiles_env_current="v3|${#DOTFILES_DIR}:$DOTFILES_DIR|${#HOME}:$HOME|$revision|"
     for file in "${inputs[@]}"; do
         _dotfiles_env_current+="${#file}:$file|"
     done
     _dotfiles_env_cache_hit=1
     # No cache, reads or writes are needed for a Git checkout without inputs.
     (( ${#inputs[@]} )) || return 0
-    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v2"
-    local saved reference rest size seconds nano content rc valid=1
-    local pattern='^ref\.(0|[1-9][0-9]{0,9})\.-?[0-9]+\.[0-9]{9}\.[A-Za-z0-9]{10}\.[0-9]+$'
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3"
+    local saved reference rest seconds nano content valid=1
+    local pattern='^(ref\.-?[0-9]+\.[0-9]+\.[A-Za-z0-9]+\.[0-9]+\|)+$'
     saved="$_dotfiles_env_current"
     if [[ -f "$cache/current" && -r "$cache/current" && -O "$cache/current" && ! -L "$cache/current" ]]; then
-        # One opened snapshot: an atomic rename cannot splice two indexes.
-        {
-            IFS= read -r -d '' content || valid=0
-            [[ "$content" == "$saved" ]] || valid=0
-            if (( valid )); then
-                for file in "${inputs[@]}"; do
-                    IFS= read -r -d '' reference || { valid=0; break; }
-                    [[ "$reference" =~ $pattern ]] || { valid=0; break; }
-                    reference="$cache/$reference"
-                    [[ -f "$reference" && -O "$reference" && ! -L "$reference" && ! -s "$reference" \
-                        && ! "$file" -nt "$reference" && ! "$reference" -nt "$file" ]] || { valid=0; break; }
-                    rest="${reference##*/ref.}"
-                    size="${rest%%.*}" rest="${rest#*.}"
-                    # Keep read's count within its signed integer range, and
-                    # reject noncanonical/oversized corrupt records quietly.
-                    (( size < 2147483647 )) || { valid=0; break; }
-                    seconds="${rest%%.*}" rest="${rest#*.}"
-                    nano="${rest%%.*}"
-                    # C locale counts bytes. Bash stops at NUL (rejecting binary
-                    # inputs); Zsh preserves it. Neither can hide growth by
-                    # dropping a newline or scan past size+1 bytes.
-                    content="" rc=0
-                    if [[ -n "${ZSH_VERSION:-}" ]]; then
-                        IFS= read -r -u 0 -k "$(( size + 1 ))" content < "$file" || rc=$?
-                    else
-                        IFS= read -r -d '' -n "$(( size + 1 ))" content < "$file" || rc=$?
-                    fi
-                    (( rc == 1 && ${#content} == size )) || { valid=0; break; }
-                    _dotfiles_env_current+="$size:$seconds:$nano|"
-                done
-                # Both extra complete records and unterminated tails are corrupt.
-                content=""
-                if IFS= read -r -d '' content || [[ -n "$content" ]]; then valid=0; fi
-            fi
-        } 2>/dev/null < "$cache/current" || valid=0
+        # One read holds one atomic snapshot. EOF is expected; an embedded NUL
+        # is corrupt. Length-prefixed input names may contain newlines or '|'.
+        content=""
+        if IFS= read -r -d '' content 2>/dev/null < "$cache/current"; then valid=0; fi
+        [[ "$content" == "$saved"* ]] || valid=0
+        rest="${content#"$saved"}"
+        # Validate all reference names once: no foreign paths or partial records.
+        [[ "$rest" =~ $pattern ]] || valid=0
+        if (( valid )); then
+            for file in "${inputs[@]}"; do
+                reference="${rest%%|*}" rest="${rest#*|}"
+                [[ -n "$reference" && -e "$cache/$reference" \
+                    && ! "$file" -nt "$cache/$reference" && ! "$cache/$reference" -nt "$file" ]] || { valid=0; break; }
+                content="${reference#ref.}"
+                seconds="${content%%.*}" content="${content#*.}"
+                nano="${content%%.*}"
+                _dotfiles_env_current+="$seconds:$nano|"
+            done
+            [[ -z "$rest" ]] || valid=0
+        fi
     else
         valid=0
     fi
@@ -107,14 +92,13 @@ _dotfiles_env_fingerprint() {
     # Cold/changed/corrupt cache only. Capture timestamps before sourcing, so
     # an edit during composition cannot acquire a falsely current reference.
     while IFS= read -r line; do
-        size="${line%%:*}" rest="${line#*:}"
-        seconds="${rest%%:*}" rest="${rest#*:}"
+        seconds="${line%%:*}" rest="${line#*:}"
         nano="${rest#*.}" nano="${nano%% *}"
-        _dotfiles_env_metadata+=("$size.$seconds.$nano")
+        _dotfiles_env_metadata+=("$seconds.$nano")
         _dotfiles_env_dates+=("$rest")
-        _dotfiles_env_current+="$size:$seconds:$nano|"
+        _dotfiles_env_current+="$seconds:$nano|"
         count=$(( count + 1 ))
-    done < <(export LC_ALL=C TZ=UTC; exec stat -L -c '%s:%Y:%y' -- "${inputs[@]}" 2>/dev/null)
+    done < <(export LC_ALL=C TZ=UTC; exec stat -L -c '%Y:%y' -- "${inputs[@]}" 2>/dev/null)
     (( count == ${#inputs[@]} )) || _dotfiles_env_current=""
     return 0
 }

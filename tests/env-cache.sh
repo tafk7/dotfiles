@@ -8,7 +8,7 @@ fixture_init
 trap fixture_cleanup EXIT
 export PATH="$TEST_ROOT/bin:$TEST_SYSTEM_PATH"
 unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_ENV_LOADED _DOTFILES_BASE_PATH _DOTFILES_ENV_PATH
-export CACHE="$XDG_CACHE_HOME/dotfiles/env-v2" CACHE_CALLS="$TEST_ROOT/calls"
+export CACHE="$XDG_CACHE_HOME/dotfiles/env-v3" CACHE_CALLS="$TEST_ROOT/calls"
 export CACHE_PROBE="$TEST_ROOT/probe.sh"
 cat > "$CACHE_PROBE" <<'EOF'
 source "$DOTFILES_DIR/shell/env.sh"
@@ -57,15 +57,31 @@ for shell in bash zsh; do
         [[ "$CACHE_LOADS" == 2 ]] || exit 33
     ' || fail "$shell corrupt index under a matching parent"
 
-    # These edits preserve the reference mtime, so the byte read must catch them.
-    cp -p "$HOME/.shell.env" "$TEST_ROOT/saved"
-    printf 'export CACHE_VALUE=longer-value' > "$HOME/.shell.env"
-    /usr/bin/touch -r "$TEST_ROOT/saved" "$HOME/.shell.env"
-    check_both longer-value 'same-mtime size change without trailing newline'
+    # Deliberately preserving the exact mtime is the freshness limit. An old
+    # parent keeps its value; reload or a fresh tree still reads the new input.
+    "$shell" "${args[@]}" '
+        source "$DOTFILES_DIR/shell/env.sh"
+        cp -p "$HOME/.shell.env" "$CACHE.saved"
+        printf "export CACHE_VALUE=longer-value" > "$HOME/.shell.env"
+        /usr/bin/touch -r "$CACHE.saved" "$HOME/.shell.env"
+        for child in bash zsh; do
+            if [[ "$child" == bash ]]; then child_args=(--noprofile --norc -c); else child_args=(-dfc); fi
+            "$child" "${child_args[@]}" '\''source "$CACHE_PROBE" original'\'' || exit 34
+        done
+        source "$DOTFILES_DIR/shell/env.sh"
+        [[ "$CACHE_VALUE" == original ]] || exit 35
+        unset _DOTFILES_ENV_FINGERPRINT
+        source "$DOTFILES_DIR/shell/env.sh"
+        [[ "$CACHE_VALUE" == longer-value ]] || exit 36
+        rm "$CACHE.saved"
+    ' || fail "$shell exact-mtime edit limit and forced refresh"
+    check_both longer-value 'fresh tree reads a same-mtime edit without trailing newline'
     cp -p "$HOME/.shell.env" "$TEST_ROOT/saved"
     printf '\n# binary comment\0\n' >> "$HOME/.shell.env"
     /usr/bin/touch -r "$TEST_ROOT/saved" "$HOME/.shell.env"
-    check_both longer-value 'NUL growth with the same mtime'
+    : > "$CACHE_CALLS"
+    check_both longer-value 'NUL content does not prevent cache reuse'
+    [[ ! -s "$CACHE_CALLS" ]] || fail 'binary comments forced metadata cache writes'
     printf 'export CACHE_VALUE=older\n' > "$TEST_ROOT/older"
     /usr/bin/touch -d '2001-01-02 03:04:05.123456789 UTC' "$TEST_ROOT/older"
     cp -p "$TEST_ROOT/older" "$HOME/.shell.env"
@@ -74,20 +90,22 @@ for shell in bash zsh; do
     check_both older 'byte length under a multibyte locale'
     : > "$CACHE_CALLS"
     check_both older 'multibyte cache reuse'
-    [[ ! -s "$CACHE_CALLS" ]] || fail 'multibyte byte count did not reuse references'
+    [[ ! -s "$CACHE_CALLS" ]] || fail 'multibyte input did not reuse references'
 
     # A matching inherited fingerprint cannot excuse an invalid index.
-    for damage in corrupt foreign outside symlink missing extra truncated; do
+    for damage in corrupt foreign version outside symlink missing missing-ref extra nul truncated; do
         case "$damage" in
             corrupt) printf 'partial' > "$CACHE/current" ;;
             foreign) printf 'foreign\0' > "$CACHE/current" ;;
+            version) sed -i 's/^v3|/v2|/' "$CACHE/current" ;;
             outside)
                 python3 - "$CACHE/current" "$TEST_ROOT/saved" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 index = pathlib.Path(sys.argv[1])
-records = index.read_bytes().split(b'\0')
-records[1] = sys.argv[2].encode()
-index.write_bytes(b'\0'.join(records))
+data, count = re.subn(rb'ref\.-?\d+\.\d+\.[A-Za-z0-9]+\.\d+\|',
+                      sys.argv[2].encode() + b'|', index.read_bytes(), count=1)
+assert count == 1
+index.write_bytes(data)
 PY
                 ;;
             symlink)
@@ -96,7 +114,19 @@ PY
                 ln -s "$TEST_ROOT/foreign-index" "$CACHE/current"
                 ;;
             missing) rm "$CACHE/current" ;;
-            extra) printf 'extra\0' >> "$CACHE/current" ;;
+            missing-ref|extra)
+                python3 - "$CACHE/current" "$damage" <<'PY'
+import pathlib, re, sys
+index = pathlib.Path(sys.argv[1])
+data = index.read_bytes()
+reference = re.search(rb'ref\.-?\d+\.\d+\.[A-Za-z0-9]+\.\d+\|', data).group()[:-1]
+if sys.argv[2] == 'extra':
+    index.write_bytes(data + reference + b'|')
+else:
+    (index.parent / reference.decode()).unlink()
+PY
+                ;;
+            nul) printf '\0' >> "$CACHE/current" ;;
             truncated) truncate -s -1 "$CACHE/current" ;;
         esac
         : > "$CACHE_CALLS"
@@ -162,6 +192,15 @@ for shell in bash zsh; do
     check_both race-two 'edit between capture and publication'
     printf '%s capture race: ok\n' "$shell"
 done
+
+# Index framing preserves arbitrary input names without interpreting them.
+mkdir -p "$HOME/.shell.env.d"
+odd_name="$HOME/.shell.env.d/10-odd|"$'\n'"name.sh"
+printf '# an input with delimiters in its filename\n' > "$odd_name"
+check_both race-two 'delimited input names'
+: > "$CACHE_CALLS"
+check_both race-two 'delimited input name cache reuse'
+[[ ! -s "$CACHE_CALLS" ]] || fail 'delimited input name did not reuse references'
 
 # Read-only audit discovery never repairs the index or sources the input.
 printf 'broken' > "$CACHE/current"

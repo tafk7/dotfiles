@@ -61,34 +61,36 @@ Startup deduplicates PATH, retaining the first occurrence; see the
 [PATH fragment example](customization.md#local-overrides).
 
 The fingerprint contains the checkout path and Git revision plus each readable
-machine environment input's path, size and mtime (including subsecond precision).
+machine environment input's path and mtime (including subsecond precision).
 It contains no input values. Git refs are read with shell builtins, including
 packed refs and worktrees. Copies without Git metadata include the layer files
-instead. Bash and Zsh use the same metadata format. An edit preserving both the
-exact nanosecond mtime and byte size cannot be detected; use `reload` for it.
+instead. Bash and Zsh use the same metadata format. An edit preserving the
+exact nanosecond mtime is not detected until `reload` or a fresh process tree,
+even if its size changes. Ordinary writes change the mtime.
 
-The metadata cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v2/`.
-Its NUL-delimited `current` index identifies the checkout, HOME, revision and
+The metadata cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3/`.
+Its `current` index identifies the checkout, HOME, revision and
 ordered input names, then names one immutable empty reference per input. Each
-reference name records size and timestamp; its mtime is the captured input mtime.
+reference name records the timestamp; its mtime is the captured input mtime.
 The cache contains no input values and is never sourced as shell code.
 
 Cache states and transitions:
 
 - **Matching:** read one index snapshot, compare the current name list and
-  revision, test each input/reference mtime with builtin `-nt` in both directions,
-  and read at most recorded size plus one byte under `LC_ALL=C`. This detects
-  older timestamps from `cp -p` as well as same-mtime size changes. No process is
+  revision, and check reference existence and input/reference mtime with builtin
+  `-nt` in both directions. This detects preserved older or newer timestamps
+  from `cp -p`. Input content is not read to validate freshness. No process is
   started and no file is written. Matching inherited fingerprints skip composition.
 - **Fresh tree:** matching references still need no writes or external commands;
   the environment composes because there is no matching inherited fingerprint.
-- **Stale, missing or corrupt index:** collect size and nanosecond timestamps with
+- **Stale, missing or corrupt index:** collect nanosecond timestamps with
   one batched `stat`, compose, then publish a replacement index. Unchanged
   references are reused. Missing/changed references are created in a private
   staging directory, assigned the **captured** timestamp, and atomically moved
   to immutable names. The complete index is published by one atomic rename.
-  Wrong identities, incomplete/extra records, foreign paths, symlinks, nonempty
-  references and malformed names cause a miss, never a skip.
+  Wrong identities or versions, incomplete/extra records, foreign reference
+  paths, a symlinked or foreign-owned index, and malformed names cause a miss,
+  never a skip. Reference names are validated together, once per snapshot.
 
 Readers hold one opened index while writers publish complete snapshots. An edit
 after capture leaves an old reference, so the next shell detects it; copying the
@@ -98,8 +100,10 @@ A lost publication race costs a refresh. Missing references or cache write
 failures also cost a refresh. Old immutable references are retained to avoid
 invalidating readers; deleting the cache is safe and forces reconstruction.
 Metadata checks are snapshots, so an edit after a shell's last check reaches the
-next shell. Bash conservatively misses on NUL-containing inputs; files at least
-2 GiB also bypass reuse. Environment fragments should be small text files.
+next shell. The index uses length-prefixed input names and delimited reference
+names, so input names may contain spaces, newlines or delimiters. It is read to
+EOF in one builtin call; embedded NUL bytes or truncated records are corrupt.
+Environment fragments should be small text files.
 
 The separate POSIX `_DOTFILES_BASE_ENV` guard remains once per process tree.
 A checkout update that changes its locale, PAGER or LESS defaults requires

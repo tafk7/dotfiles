@@ -41,7 +41,7 @@ for parent in bash zsh; do
         source "$HOME/.profile"
         export EXPECTED_LOADS=1 EXPECTED_VALUE=old
         for child in bash zsh; do "$child" -lc '\''source "$FRESHNESS_CHILD"'\'' || exit; done
-        # A different size detects this edit even within the same second.
+        # Ordinary writes change the mtime, including within the same second.
         printf "export FRESHNESS_VALUE=new-value\nexport ENV_LOADS=\$(( \${ENV_LOADS:-0} + 1 ))\n" > "$HOME/.shell.env"
         export EXPECTED_LOADS=2 EXPECTED_VALUE=new-value
         for child in bash zsh; do "$child" -lc '\''source "$FRESHNESS_CHILD"'\'' || exit; done
