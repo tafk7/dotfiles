@@ -54,4 +54,5 @@ out="$(source "$ROOT/shell/env-fingerprint.sh"
 [[ "$out" == *"pid $stale (sleep)"*'new shells will refresh automatically'* ]] || fail "audit missed stale parent: $out"
 [[ "$out" != *"pid $current "* ]] || fail "audit marked a current parent stale: $out"
 [[ "$out" == *"pid $deferred (sleep)"*'stale under active direnv; refreshes outside it'* ]] || fail "audit missed deferred direnv: $out"
+python3 "$ROOT/tests/shell-audit-unit.py"
 printf 'shell-audit: ok\n'

@@ -9,7 +9,7 @@ import shlex
 
 
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.I)
-ASSIGNMENT = re.compile(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*=")
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z_0-9]*)(?:\+)?=")
 FUNCTION = re.compile(r"(?:^|[;\s])(?:function\s+[A-Za-z_][\w-]*|[A-Za-z_][\w-]*\s*\(\s*\))")
 ALIAS = re.compile(r"(?:^|[;\s])alias\s")
 PRINT = re.compile(r"(?:^|[;|&()\s])(?:echo|printf|print|cat|tee)\s")
@@ -26,7 +26,7 @@ def inputs(home: Path):
     yield home / ".shell.local", "interactive", "user"
     for directory, layer in ((".shell.env.d", "environment"), (".shell.local.d", "interactive")):
         root = home / directory
-        if root.exists():
+        if root.exists() or root.is_symlink():
             yield root, layer, "tools"
         for path in sorted(root.glob("*.sh")):
             yield path, layer, "unspecified"
@@ -53,8 +53,119 @@ def source_names(text: str, home: Path) -> set[Path]:
 
 
 def in_checkout(path: Path) -> bool:
-    target = path.resolve()
-    return any((parent / ".git").exists() for parent in (target.parent, *target.parents))
+    try:
+        target = path.resolve()
+        return any((parent / ".git").exists() for parent in (target.parent, *target.parents))
+    except (OSError, RuntimeError):
+        return False
+
+
+def assignment_names(text: str) -> set[str]:
+    """Read literal assignment prefixes, never identifiers inside word values.
+
+    Keep quotes and substitutions inside their enclosing word. This deliberately
+    omits computed/quoted names; it does not evaluate shell syntax or expansions.
+    """
+    words, word, stack = [], [], []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and (not stack or stack[-1] != "'"):
+            word.extend(text[index:index + 2])
+            index += 2
+            continue
+        if stack and stack[-1] in ("'", "`"):
+            word.append(char)
+            if char == stack[-1]:
+                stack.pop()
+        elif char in ("'", '"', "`"):
+            word.append(char)
+            if stack and char == stack[-1]:
+                stack.pop()
+            elif not stack or stack[-1] != '"' or char == "`":
+                stack.append(char)
+        elif text[index:index + 2] in ("$(", "${", "<(", ">("):
+            word.extend(text[index:index + 2])
+            stack.append("}" if text[index + 1] == "{" else ")")
+            index += 2
+            continue
+        elif stack:
+            word.append(char)
+            if char == stack[-1]:
+                stack.pop()
+            elif stack[-1] == ")" and char == "(":
+                stack.append(")")
+        elif char == "#" and not word:
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
+        elif char.isspace() or char in ";&|()":
+            if word:
+                words.append("".join(word))
+                word = []
+            if char == "\n" or char in ";&|()":
+                words.append(";")
+        else:
+            word.append(char)
+        index += 1
+    if stack:
+        return set()  # Incomplete syntax cannot safely identify further names.
+    if word:
+        words.append("".join(word))
+    names = set()
+    command_position = True
+    declaration = False
+    for word in words:
+        if word == ";":
+            command_position, declaration = True, False
+        elif command_position and word in ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"):
+            continue
+        elif command_position and word in ("export", "declare", "typeset", "local", "readonly"):
+            command_position, declaration = False, True
+        elif command_position or declaration:
+            match = ASSIGNMENT.match(word)
+            if match:
+                names.add(match[1])
+            elif not declaration:
+                command_position = False
+    return names
+
+
+def audit_input(path: Path, layer: str, default_owner: str, double_sources: set[Path], reported: set[str]) -> None:
+    if not path.exists() and not path.is_symlink():
+        return
+    readable = path.is_file() and os.access(path, os.R_OK)
+    text = ""
+    if readable:
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            readable = False
+    owner = next((match[1] for line in text.splitlines() if (match := OWNER.match(line))), default_owner)
+    if path.is_dir():
+        state = "fragment directory"
+    elif readable:
+        state = f"loaded by {layer} startup"
+    else:
+        state = "not loaded (not a readable regular file)"
+    outcome(str(path), f"{layer}; owner: {owner}; {state}", "ok")
+    if path.is_symlink() and in_checkout(path):
+        outcome(str(path), f"owner: {owner}; symlink into a Git checkout; install a copy")
+    if layer != "environment" or not readable:
+        return
+    # Conservative text checks describe possible violations. No code runs,
+    # including unknown commands, redirections or command substitutions.
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    if path.parent.name == ".shell.env.d":
+        for regex, message in ((FUNCTION, "defines functions"), (ALIAS, "defines aliases"), (PRINT, "may print")):
+            if regex.search(code):
+                outcome(str(path), f"owner: {owner}; {message}; environment fragments must only set exports and PATH")
+        if path in double_sources:
+            outcome(str(path), f"owner: {owner}; also sourced by ~/.shell.env (double load)")
+    for name in sorted(assignment_names(code)):
+        if SECRET_NAME.search(name):
+            reported.add(name)
+            outcome(name, f"secret-looking environment name; owner: {owner}; input: {path}; value withheld")
 
 
 def audit_inputs(home: Path) -> None:
@@ -64,40 +175,10 @@ def audit_inputs(home: Path) -> None:
         double_sources = set()
     reported = set()
     for path, layer, default_owner in inputs(home):
-        if not path.exists() and not path.is_symlink():
-            continue
-        readable = path.is_file() and os.access(path, os.R_OK)
-        text = ""
-        if readable:
-            try:
-                text = path.read_text(errors="replace")
-            except OSError:
-                readable = False
-        owner = next((match[1] for line in text.splitlines() if (match := OWNER.match(line))), default_owner)
-        if path.is_dir():
-            state = "fragment directory"
-        elif readable:
-            state = f"loaded by {layer} startup"
-        else:
-            state = "not loaded (not a readable regular file)"
-        outcome(str(path), f"{layer}; owner: {owner}; {state}", "ok")
-        if path.is_symlink() and in_checkout(path):
-            outcome(str(path), f"owner: {owner}; symlink into a Git checkout; install a copy")
-        if layer != "environment" or not readable:
-            continue
-        # Conservative text checks describe possible violations. No code runs,
-        # including unknown commands, redirections or command substitutions.
-        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        if path.parent.name == ".shell.env.d":
-            for regex, message in ((FUNCTION, "defines functions"), (ALIAS, "defines aliases"), (PRINT, "may print")):
-                if regex.search(code):
-                    outcome(str(path), f"owner: {owner}; {message}; environment fragments must only set exports and PATH")
-            if path in double_sources:
-                outcome(str(path), f"owner: {owner}; also sourced by ~/.shell.env (double load)")
-        for name in sorted(set(ASSIGNMENT.findall(code))):
-            if SECRET_NAME.search(name):
-                reported.add(name)
-                outcome(name, f"secret-looking environment name; owner: {owner}; input: {path}; value withheld")
+        try:
+            audit_input(path, layer, default_owner, double_sources, reported)
+        except (OSError, RuntimeError):
+            outcome(str(path), "input could not be read or resolved; audit continues")
     # Inputs can source other files, so also report names in the caller's
     # inherited environment. Attribution cannot be inferred without execution.
     for name in sorted(os.environ.keys() - reported):
