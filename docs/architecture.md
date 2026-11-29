@@ -67,6 +67,11 @@ packed refs and worktrees. Copies without Git metadata use stamps of the layer
 files instead. One batched `stat` reads file metadata; when there are no files to
 stat, startup skips that call. Bash and Zsh use the same format.
 
+The separate POSIX `_DOTFILES_BASE_ENV` guard remains once per process tree.
+A checkout update that changes its locale, PAGER or LESS defaults requires
+`reload` or a fresh tree to apply those defaults. Machine-input overrides of
+those variables still follow the environment fingerprint.
+
 Matching fingerprints skip composition. A changed input, new or removed fragment,
 updated checkout, or missing inherited fingerprint triggers a refresh, even under
 a long-lived parent. The layer exports `_DOTFILES_BASE_PATH` (PATH before its first
