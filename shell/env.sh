@@ -8,13 +8,35 @@
 # ~/.shell.env and ~/.shell.env.d/*.sh, sourced at the end of this file;
 # then direnv, which shell/env-runtime.sh applies afterwards.
 #
-# The guard is exported so child shells inherit the composed environment
-# instead of re-prepending the same directories at every nesting level.
-# `reload` unsets it to force recomputation. CWD-sensitive exports live in
+# The exported fingerprint lets child shells reuse an unchanged environment.
+# Changed inputs refresh even under a long-lived parent. `reload` clears the
+# fingerprint to force recomputation. CWD-sensitive exports live in
 # shell/env-runtime.sh; interactive tool init lives in shell/tool-init.sh.
 
-[[ -n "${_DOTFILES_ENV_LOADED:-}" ]] && return 0
-export _DOTFILES_ENV_LOADED=1
+source "$DOTFILES_DIR/shell/env-fingerprint.sh"
+_dotfiles_env_fingerprint
+unset -f _dotfiles_env_fingerprint
+unset _DOTFILES_ENV_LOADED
+if [[ -n "$_dotfiles_env_current" && "${_DOTFILES_ENV_FINGERPRINT:-}" == "$_dotfiles_env_current" ]]; then
+    unset _dotfiles_env_current
+    return 0
+fi
+
+# direnv owns the active project's diff. Rebuilding under it would overwrite
+# project exports without making direnv reapply them, or corrupt its old base.
+# Defer until env-runtime.sh unloads that scope; do not unwind its diff here.
+if [[ -n "${DIRENV_DIFF:-}${DIRENV_WATCHES:-}" ]]; then
+    _dotfiles_env_deferred=1
+    unset _dotfiles_env_current
+    return 0
+fi
+
+_dotfiles_env_inherited_path="${PATH:-}"
+_dotfiles_env_previous_path="${_DOTFILES_ENV_PATH:-}"
+if [[ -z "${_DOTFILES_BASE_PATH+x}" ]]; then
+    export _DOTFILES_BASE_PATH="${PATH:-}"
+fi
+PATH="$_DOTFILES_BASE_PATH"
 
 # ==============================================================================
 # PATH Composition
@@ -179,3 +201,9 @@ for _dotfiles_env_fragment in "${_dotfiles_env_fragments[@]}"; do
         || source "$_dotfiles_env_fragment"
 done
 unset _dotfiles_env_fragment _dotfiles_env_fragments _dotfiles_env_nomatch
+
+source "$DOTFILES_DIR/shell/env-path.sh"
+_dotfiles_env_finish_path
+unset -f _dotfiles_env_finish_path
+export _DOTFILES_ENV_FINGERPRINT="$_dotfiles_env_current"
+unset _dotfiles_env_current _dotfiles_env_inherited_path _dotfiles_env_previous_path

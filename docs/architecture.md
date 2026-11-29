@@ -25,9 +25,10 @@ non-interactive Bash stops after Layer 0; plain `bash -c` and Bash shebangs do
 not read these files.
 
 Zsh always reads `.zshenv`, which loads Layer 0, and reads `.zshrc` only for
-interactive sessions. Layer 0's load guards (`_DOTFILES_BASE_ENV`, `_DOTFILES_ENV_LOADED`)
-are exported so nested shells reuse the composed environment; `tmux.conf`
-drops them from the server's global environment, so every new pane computes
+interactive sessions. The POSIX baseline's `_DOTFILES_BASE_ENV` guard and the
+environment layer's `_DOTFILES_ENV_FINGERPRINT` are exported so nested shells
+reuse an unchanged environment; `tmux.conf` drops the startup markers from
+the server's global environment, so every new pane computes
 its own. Layer 0 does not resolve themes, query tmux, define public
 interactive commands, or remove externally owned functions.
 
@@ -49,20 +50,60 @@ Variables dotfiles owns (`EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`,
 `PI_TELEMETRY=0`) resolve in three layers, each overriding the one before: the
 repo default, `~/.shell.env` followed by `~/.shell.env.d/*.sh` in filename
 order, then an allowed `.envrc`. An inherited value
-never wins over them, so a changed default reaches the next shell that
-computes Layer 0.
+never wins over them when the layer recomputes.
 
 The optional machine fragment directory accepts readable regular `*.sh` files
-(including symlinks to such files). Like `~/.shell.env`, fragments run once per
-shell tree through the exported `_DOTFILES_ENV_LOADED` guard. They contain only
+(including symlinks to such files). Like `~/.shell.env`, fragments are reread
+when their inputs change. They contain only
 environment setup (exports and PATH), with no functions, aliases, output or
-prompts. Both `reload` and `reload --soft` clear the guard and reread them.
+prompts. Both `reload` and `reload --soft` clear the fingerprint and reread them.
 Startup deduplicates PATH, retaining the first occurrence; see the
 [PATH fragment example](customization.md#local-overrides).
+
+The fingerprint contains the checkout path and Git revision plus each readable
+machine environment input's path, size and mtime (including subsecond precision).
+It contains no input values. Git refs are read with shell builtins, including
+packed refs and worktrees. Copies without Git metadata use stamps of the layer
+files instead. One batched `stat` reads file metadata; when there are no files to
+stat, startup skips that call. Bash and Zsh use the same format.
+
+Matching fingerprints skip composition. A changed input, new or removed fragment,
+updated checkout, or missing inherited fingerprint triggers a refresh, even under
+a long-lived parent. The layer exports `_DOTFILES_BASE_PATH` (PATH before its first
+run) and `_DOTFILES_ENV_PATH` (its composed PATH). Refreshes rebuild from the base,
+then preserve inherited additions absent from the previous output at their prior
+positions. A harness-prepended directory therefore stays first, while repeated
+refreshes do not stack the layer's entries. Removed fragments' other variables
+persist until a fresh process tree; the layer does not track or unset their names.
+Parents from older versions have no recorded base: their first refresh adopts
+their inherited PATH as the base, so retiring old PATH entries may need a fresh tree.
+
+Inside an already-active direnv scope, a fingerprint miss defers composition.
+Rebuilding there would overwrite project exports and invalidate direnv's restore
+base. The inherited project environment stays in effect. A shell starting outside
+the scope lets direnv unload it, then refreshes the machine layer. A parent without
+active direnv gets fresh machine inputs followed by the allowed project environment.
 
 Project activation follows shell startup semantics: `zsh -c` refreshes direnv
 through `.zshenv`; plain `bash -c` reads no dotfiles and inherits its parent's
 environment, while `bash -lc` refreshes through the login chain.
+
+`dotfiles verify` includes a read-only **Shell inputs** audit: user files and tool
+directories/fragments, their layer and `# owner: NAME` header, links into Git
+checkouts, literal by-name double sources, environment fragments that appear to
+define functions/aliases or print, and secret-looking variable names. It never
+executes these inputs or prints variable values. Text checks are conservative;
+dynamic shell code and indirect sources may need manual review. Inherited
+secret-looking names without a known input are reported with an unknown owner.
+
+On Linux the audit also names this user's processes, running for at least a minute
+under the same HOME, whose inherited fingerprint is stale (or whose only marker is
+the old load guard). `/proc` exposes the environment at exec, so these are parent
+processes' inherited states; interactive running shells are checked using their
+own load records. The report distinguishes running shells needing reload, parents
+whose new shells refresh automatically, and refreshes deferred under active direnv.
+Unreadable/exited processes are advisory limits. All shell audit findings are
+advisory and do not make verification fail.
 
 ## Installation dimensions
 

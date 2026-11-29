@@ -39,6 +39,9 @@ assert_eq "$(records | cut -f1,4)" "ok	no tmux server is running" "no server"
 srv -f /dev/null new-session -d -s main
 srv set-environment -g EDITOR stale-editor
 srv set-environment -g _DOTFILES_ENV_LOADED 1
+srv set-environment -g _DOTFILES_ENV_FINGERPRINT stale
+srv set-environment -g _DOTFILES_BASE_PATH /old/base
+srv set-environment -g _DOTFILES_ENV_PATH /old/output
 srv set-environment -g PATH "$HOME/old-dotfiles/bin:/opt/mine/bin:/usr/bin:/bin"
 printf '%s\n' "$HOME/old-dotfiles/bin" > "$ENV_SEGMENTS_FILE"
 srv set-environment -t main PROJECTS_DIRS /session/choice
@@ -49,6 +52,9 @@ out="$(records)"
 [[ "$(genv EDITOR)" != "EDITOR=stale-editor" && "$(genv PAGER)" == "PAGER=less" ]] || fail "managed values not refreshed: $(srv show-environment -g)"
 assert_eq "$(genv DOTFILES_DIR)" "DOTFILES_DIR=$ROOT" "DOTFILES_DIR from the install path"
 [[ "$(genv _DOTFILES_ENV_LOADED)" == "-_DOTFILES_ENV_LOADED" || -z "$(genv _DOTFILES_ENV_LOADED)" ]] || fail "a guard survived: $(genv _DOTFILES_ENV_LOADED)"
+for marker in _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_PATH _DOTFILES_ENV_PATH; do
+    [[ "$(genv "$marker")" == "-$marker" || -z "$(genv "$marker")" ]] || fail "startup marker survived: $marker"
+done
 [[ "$(genv GOPATH)" == -GOPATH || -z "$(genv GOPATH)" ]] || fail "an owned variable that no longer applies stayed: $(genv GOPATH)"
 path="$(genv PATH)"; path="${path#PATH=}"
 [[ ":$path:" != *":$HOME/old-dotfiles/bin:"* ]] || fail "last time's segment stayed: $path"

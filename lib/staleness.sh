@@ -43,17 +43,25 @@ proc_start_ticks() {
 # removes records of shells that have exited or whose pid was reused.
 staleness_report() {
     local sweep="${1:-}" section=Running dir="${XDG_RUNTIME_DIR:-}/dotfiles/shells"
-    local record name pid start loaded mode event="" reason="" tracked=0 file
+    local record name pid start loaded mode fingerprint event="" reason="" tracked=0 file
     local local_mtime=0 modified
-    local -a stale=() soft=() possibly=()
+    local current=""
+    local -a stale=() soft=() possibly=() environment=()
+    if [[ -r "$DOTFILES_DIR/shell/env-fingerprint.sh" ]]; then
+        source "$DOTFILES_DIR/shell/env-fingerprint.sh"
+        _dotfiles_env_fingerprint
+        current="$_dotfiles_env_current"
+        unset _dotfiles_env_current
+        unset -f _dotfiles_env_fingerprint
+    fi
     if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
         outcome advisory "$section" shells "not tracked: XDG_RUNTIME_DIR is unset"
     else
         IFS=$'\t' read -r _ event reason < <(change_line shell 2>/dev/null || true) || true
         # Check local inputs once per report. The directory catches additions
         # and removals; regular files (following symlinks) catch in-place edits.
-        for file in "$HOME/.shell.local" "$HOME/.shell.env" "$HOME/.shell.env.d" "$HOME"/.shell.env.d/*.sh; do
-            [[ -f "$file" || ( "$file" == "$HOME/.shell.env.d" && -d "$file" ) ]] || continue
+        for file in "$HOME/.shell.local" "$HOME/.shell.local.d" "$HOME"/.shell.local.d/*.sh "$HOME/.shell.env" "$HOME/.shell.env.d" "$HOME"/.shell.env.d/*.sh; do
+            [[ -f "$file" || -d "$file" ]] || continue
             modified="$(stat -L -c %Y -- "$file" 2>/dev/null)" || continue
             if (( modified > local_mtime )); then local_mtime=$modified; fi
         done
@@ -65,7 +73,10 @@ staleness_report() {
                 continue
             fi
             tracked=$(( tracked + 1 ))
-            IFS=$'\t' read -r loaded mode < "$record" || continue
+            IFS=$'\t' read -r loaded mode fingerprint < "$record" || continue
+            if [[ -n "$current" && -n "$fingerprint" && "$current" != "$fingerprint" ]]; then
+                environment+=("$pid")
+            fi
             if [[ -n "$event" ]] && (( loaded < event )); then
                 if [[ "$mode" == soft ]]; then soft+=("$pid"); else stale+=("$pid"); fi
                 continue
@@ -77,8 +88,10 @@ staleness_report() {
         (( ${#soft[@]} == 0 )) || outcome advisory "$section" shells \
             "${#soft[@]} soft-reloaded after the last change, which cannot remove old definitions; reload them: pids ${soft[*]}"
         (( ${#possibly[@]} == 0 )) || outcome advisory "$section" shells \
-            "${#possibly[@]} possibly stale: ~/.shell.local, ~/.shell.env or ~/.shell.env.d changed after they loaded: pids ${possibly[*]}"
-        (( ${#stale[@]} + ${#soft[@]} + ${#possibly[@]} > 0 )) || outcome ok "$section" shells "$tracked tracked, all current"
+            "${#possibly[@]} possibly stale: ~/.shell.local, ~/.shell.local.d, ~/.shell.env or ~/.shell.env.d changed after they loaded: pids ${possibly[*]}; reload these running shells; new shells refresh environment inputs automatically"
+        (( ${#environment[@]} == 0 )) || outcome advisory "$section" environment \
+            "${#environment[@]} running shell(s) have a stale environment fingerprint: pids ${environment[*]}; reload them; new shells will refresh automatically"
+        (( ${#stale[@]} + ${#soft[@]} + ${#possibly[@]} + ${#environment[@]} > 0 )) || outcome ok "$section" shells "$tracked tracked, all current"
     fi
 
     local entry consumer comm proc found hint pid note

@@ -8,7 +8,7 @@ TEST_REPO_ROOT="$ROOT"
 source "$ROOT/tests/lib/harness.sh"
 fixture_init
 trap fixture_cleanup EXIT
-unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED
+unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED
 unset DIRENV_DIFF DIRENV_DIR DIRENV_FILE DIRENV_WATCHES
 export DIRENV_CONFIG="$TEST_ROOT/direnv-config"
 ln -s "$DIRENV_BINARY" "$TEST_ROOT/bin/direnv"
@@ -59,6 +59,27 @@ for kind in "${kinds[@]}"; do
     local_only=""; [[ "$kind" == *interactive ]] && local_only=interactive
     assert_eq "$(probe "$kind" "$TEST_ROOT/plain")" "fragment-editor|fragment|$default_less|$HOME/.ripgreprc|$local_only" "$kind machine fragment"
     assert_eq "$(probe "$kind" "$TEST_ROOT/project")" "fragment-editor|project|$default_less|$HOME/.ripgreprc|$local_only" "$kind project over fragment"
+done
+
+# Changed machine inputs defer under an already-active project; leaving the
+# scope first unloads direnv and then applies the new machine values.
+for parent in bash zsh; do
+    printf 'export PROJECTS_DIRS=before\n' > "$HOME/.shell.env"
+    rm "$HOME/.shell.env.d/10-machine.sh" 2>/dev/null || true
+    (cd "$TEST_ROOT/project" && "$parent" -c '
+        source "$HOME/.profile"
+        [[ "$PROJECTS_DIRS" == project ]] || exit 70
+        printf "export PROJECTS_DIRS=after-change\n" > "$HOME/.shell.env"
+        for child in bash zsh; do
+            "$child" -lc '\''
+                [[ "$PROJECTS_DIRS" == project ]] || exit 71
+                cd "$HOME" || exit
+                unset _PROFILE_LOADED
+                source "$HOME/.profile"
+                [[ "$PROJECTS_DIRS" == after-change ]] || exit 72
+            '\'' || exit
+        done
+    ') || fail "$parent project precedence during environment refresh"
 done
 
 printf 'environment-layers: ok\n'

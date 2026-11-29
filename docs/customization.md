@@ -139,8 +139,9 @@ These untracked files keep machine-specific settings out of the repo:
   order after `~/.shell.env` in Bash and Zsh. Only readable regular files
   (or symlinks to them) are sourced; missing or empty directories are fine.
   These share the environment-only contract: exports and PATH, with no
-  functions, aliases, output or prompts. The exported Layer 0 guard makes
-  them run once per shell tree, including agents' `bash -lc`, `zsh -c` and
+  functions, aliases, output or prompts. The exported fingerprint lets
+  unchanged inputs run once, while edits, additions and removals reach new
+  shells under long-lived parents, including agents' `bash -lc`, `zsh -c` and
   SSH command shells. Both `reload` and `reload --soft` reread the main file
   and fragments. An allowed `.envrc` still wins over these machine settings.
   With Bash `failglob` or Zsh `csh_null_glob` enabled, `reload --soft` can emit
@@ -165,6 +166,7 @@ These untracked files keep machine-specific settings out of the repo:
 export PROJECTS_DIRS="$HOME/work/acme:$HOME/projects"
 
 # ~/.shell.env.d/10-path.sh (create the directory and file locally)
+# owner: example-tool
 export PATH="$HOME/example/bin${PATH:+:$PATH}"
 
 # ~/.shell.local
@@ -174,16 +176,39 @@ export CODEX_DEFAULT_PROFILE=work     # an explicit -p/--profile still wins
 Prepend PATH as in the example: startup's PATH cleanup keeps the first
 occurrence, so the directory wins even if it was already inherited later on
 PATH. Reload rereads the fragment and removes duplicates; nested shells inherit
-the exported PATH and skip recomposition. Reload preserves inherited exports
-and PATH entries, so deleting a fragment does not undo its previous settings;
-remove those values from the environment or start a session with a fresh
-environment to retire them. `dotfiles verify` checks the resulting agent shell
-for functions, aliases, `BASH_ENV` and duplicate PATH entries. The optional
-directory is machine-owned and has no separate status or verification entry.
+the exported PATH and skip recomposition when the inputs match. On a refresh,
+PATH is rebuilt from its recorded base, preserving additions made afterwards by
+a harness at their previous positions. A removed fragment's PATH contribution
+goes away, but its other exported variables persist until a fresh process tree.
+When migrating from the old once-per-tree guard, the inherited PATH becomes the
+first recorded base; use a fresh tree to retire entries it already contained.
+
+An already-active direnv project defers machine-layer refreshes so project
+overrides and direnv's restore base stay correct. A shell starting outside the
+scope unloads direnv and refreshes the machine inputs. `reload --soft` also
+defers inside that scope. A hard reload removes interactive definitions but
+inherits exported variables and active direnv state; start a fresh environment
+to discard removed exports.
+
+Tools should install fragment **copies**, with a `# owner: NAME` header near the
+top, and use one entry point per file. For example, install
+`10-example-tool-path.sh` in `~/.shell.env.d/` and interactive conveniences in
+`~/.shell.local.d/10-example-tool.sh`. Do not also source them by name from the
+user files. The directories remain machine-owned; dotfiles does not install,
+rewrite or remove their contents.
+
+`dotfiles verify` checks the resulting agent shell for functions, aliases,
+`BASH_ENV` and duplicate PATH entries. Its **Shell inputs** section lists owners
+and flags links into checkouts, possible environment-only contract violations,
+literal double loads, and secret-looking names (`KEY`, `TOKEN`, `SECRET`,
+`PASSWORD`, case-insensitive) without showing values. It also names stale
+long-lived parents and reports refreshes deferred under active direnv. These
+are advisory findings; input text is inspected without executing it.
 
 The rule: what a program or agent needs goes in `~/.shell.env` or its
-fragments; what only a prompt needs goes in `~/.shell.local`. Secrets stay in
-`~/.shell.local` unless agents should have them. `~/.shell.local` and its fragments are interactive
+fragments; what only a prompt needs goes in `~/.shell.local`. Keep secrets in
+restricted files read by the client or its launcher, rather than exporting them
+to every shell. `~/.shell.local` and its fragments are interactive
 hooks; services, desktop applications, and plain non-interactive shells do not
 read them. Plain `bash -c` reads no startup files and inherits the environment
 its parent composed.

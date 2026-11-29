@@ -7,7 +7,7 @@ TEST_REPO_ROOT="$ROOT"
 source "$ROOT/tests/lib/harness.sh"
 fixture_init
 trap fixture_cleanup EXIT
-unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED
+unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED
 unset DIRENV_DIFF DIRENV_DIR DIRENV_FILE DIRENV_WATCHES DOTFILES_PROJECT_TEST
 export DIRENV_CONFIG="$TEST_ROOT/direnv-config"
 export PATH="$TEST_ROOT/bin:$TEST_SYSTEM_PATH"
@@ -29,7 +29,7 @@ for shell in bash zsh; do
         cd "$TEST_ROOT/project-a"
         "$shell" "${args[@]}" '
             [[ "$DOTFILES_PROJECT_TEST" == A ]] || exit 61
-            [[ "$_DOTFILES_ENV_LOADED" == 1 ]] || exit 62
+            [[ -n "$_DOTFILES_ENV_FINGERPRINT" ]] || exit 62
             cd "$TEST_ROOT/project-b" || exit 63
             # An exported guard must not skip CWD-sensitive activation.
             bash -lc '\''[[ "$DOTFILES_PROJECT_TEST" == B ]]'\'' || exit 64

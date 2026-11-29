@@ -2,8 +2,8 @@
 # Always-fresh exports, re-run on every shell start and on `reload`.
 #
 # Holds PATH dedup and CWD-sensitive direnv activation. These must run in every
-# subprocess, and shell/env.sh is skipped by child shells through its exported
-# guard, so they can't live there. Static exports belong in shell/env.sh.
+# subprocess, even when shell/env.sh finds a matching inherited fingerprint.
+# Static exports belong in shell/env.sh.
 #
 # Sourced immediately after env.sh by entry/profile.sh (login and
 # non-interactive bash/zsh) and shell/init.sh (interactive shells), so an
@@ -76,3 +76,11 @@ if command -v direnv >/dev/null 2>&1; then
         eval "$(direnv export bash 2>/dev/null)" || true
     fi
 fi
+
+# A shell starting outside an inherited direnv scope first lets direnv unload
+# it, then refreshes the deferred machine layer. Inside a scope it stays
+# inherited, preserving both the project overrides and direnv's restore base.
+if [[ -n "${_dotfiles_env_deferred:-}" && -z "${DIRENV_DIFF:-}${DIRENV_WATCHES:-}" ]]; then
+    source "$DOTFILES_DIR/shell/env.sh"
+fi
+unset _dotfiles_env_deferred

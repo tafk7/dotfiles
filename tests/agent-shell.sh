@@ -7,7 +7,7 @@ TEST_REPO_ROOT="$ROOT"
 source "$ROOT/tests/lib/harness.sh"
 trap fixture_cleanup EXIT
 fixture_init
-unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED
+unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED
 unset RIPGREP_CONFIG_PATH
 
 mkdir -p "$HOME"
@@ -35,7 +35,7 @@ assert_eq "$rg_config" "$HOME/.ripgreprc" "tracked ripgrep config was not activa
 
 external_fixture_function() { :; }
 export -f external_fixture_function
-login_result="$(env -u _DOTFILES_ENV_LOADED -u _DOTFILES_BASE_ENV -u _PROFILE_LOADED \
+login_result="$(env -u _DOTFILES_ENV_FINGERPRINT -u _DOTFILES_BASE_ENV -u _PROFILE_LOADED \
     HOME="$HOME" PATH="$TEST_SYSTEM_PATH" DOTFILES_DIR="$ROOT" bash -lc '
         declare -F external_fixture_function >/dev/null || exit 21
         compgen -A function | grep -E "^(_dotfiles_|reload$|proj$|theme$)" || true
@@ -49,7 +49,7 @@ zsh_result="$(HOME="$HOME" PATH="$TEST_SYSTEM_PATH" DOTFILES_DIR="$ROOT" zsh -df
     print -rl -- ${(k)functions} | grep -E "^(_dotfiles_|reload$|proj$|theme$)" || true
 ')"
 [[ -z "$zsh_result" ]] || fail "zsh Layer 0 leaked interactive/private functions: $zsh_result"
-zsh_login_result="$(env -u _DOTFILES_ENV_LOADED -u _DOTFILES_BASE_ENV -u _PROFILE_LOADED \
+zsh_login_result="$(env -u _DOTFILES_ENV_FINGERPRINT -u _DOTFILES_BASE_ENV -u _PROFILE_LOADED \
     HOME="$HOME" ZDOTDIR="$HOME" PATH="$TEST_SYSTEM_PATH" DOTFILES_DIR="$ROOT" zsh -lc \
     'print -rl -- ${(k)functions} | grep -E "^(_dotfiles_|reload$|proj$|theme$)" || true')"
 [[ -z "$zsh_login_result" ]] || fail "zsh -lc leaked Layer 1 functions: $zsh_login_result"

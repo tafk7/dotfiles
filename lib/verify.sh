@@ -442,12 +442,21 @@ verify_environment() {
     fi
     # A minimal image ships no vi, so env.sh's last resort can name nothing.
     local editor
-    editor="$(unset _DOTFILES_ENV_LOADED EDITOR VISUAL
+    editor="$(unset _DOTFILES_ENV_FINGERPRINT EDITOR VISUAL
               source "$DOTFILES_DIR/shell/env.sh" >/dev/null 2>&1
               printf '%s' "$EDITOR")"
     if ! command -v "$editor" >/dev/null 2>&1; then
         outcome advisory "$section" editor "no editor installed (EDITOR=${editor:-unset}); run ./setup.sh --dev for nvim, or: sudo apt install vim-tiny"
     fi
+}
+
+# Metadata and text only: never source the machine's inputs for the audit.
+verify_shell_inputs() {
+    local fingerprint
+    fingerprint="$(source "$DOTFILES_DIR/shell/env-fingerprint.sh"
+                   _dotfiles_env_fingerprint
+                   printf '%s' "$_dotfiles_env_current")"
+    python3 "$DOTFILES_DIR/lib/shell_audit.py" "$fingerprint"
 }
 
 # What an agent's non-interactive login shell carries: no dotfiles

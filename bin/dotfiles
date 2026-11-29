@@ -430,6 +430,7 @@ cmd_verify() {
         verify_wsl
         verify_environment
         verify_agent_shell
+        verify_shell_inputs
         verify_wezterm
         staleness_report
         [[ "$latest" != true ]] || verify_upstream
