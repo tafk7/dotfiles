@@ -104,8 +104,13 @@ Cache states and transitions:
   time in either direction, do not publish an index. This covers a full
   one-second filesystem tick (the conservative integer comparison can defer
   publication for almost two seconds). New shells compose until the input
-  ages. Their fingerprint includes a racy marker, so the first aged shell also
-  refreshes, even if its parent read partial content during the save.
+  ages. Their fingerprint includes a racy marker for that shell's lifetime,
+  so **each direct child** rereads its inputs even after they age. This avoids
+  inheriting partial content from a save. Grandchildren can skip once their
+  parent has the aged fingerprint. Start a new shell or reload after the input
+  has aged past the margin to clear the marker; `dotfiles verify` lists stale
+  running shells. No prompt hook clears it automatically. The window uses the
+  local clock; if no builtin clock is available, inputs remain racy.
 
 Readers hold one opened index while writers publish complete snapshots. An edit
 after capture leaves an old reference, so the next shell detects it; copying the

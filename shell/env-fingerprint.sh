@@ -107,8 +107,16 @@ _dotfiles_env_fingerprint() {
     _dotfiles_env_current="$saved"
     # Integer epoch seconds are builtins in Bash and in Zsh's datetime module.
     # Keep recent inputs racy for at least a full coarse filesystem clock tick.
-    [[ -z "${ZSH_VERSION:-}" ]] || zmodload zsh/datetime
-    captured=$EPOCHSECONDS
+    captured="${EPOCHSECONDS:-}"
+    if [[ -z "$captured" ]]; then
+        if [[ -n "${BASH_VERSION:-}" ]]; then
+            printf -v captured '%(%s)T' -1 2>/dev/null || captured=""
+        elif [[ -n "${ZSH_VERSION:-}" ]]; then
+            zmodload zsh/datetime 2>/dev/null || true
+            captured="${EPOCHSECONDS:-}"
+        fi
+    fi
+    case "$captured" in ''|*[!0-9]*) captured=""; _dotfiles_env_racy=1 ;; esac
     # Cold/changed/corrupt cache only. Capture timestamps before sourcing, so
     # an edit during composition cannot acquire a falsely current reference.
     while IFS= read -r line; do
@@ -127,7 +135,7 @@ _dotfiles_env_fingerprint() {
             _dotfiles_env_current+="$seconds:$nano|"
         fi
         _dotfiles_env_dates+=("$date") _dotfiles_env_targets+=("$target")
-        if (( seconds >= captured - 1 && seconds <= captured + 1 )); then _dotfiles_env_racy=1; fi
+        if [[ -n "$captured" ]] && (( seconds >= captured - 1 && seconds <= captured + 1 )); then _dotfiles_env_racy=1; fi
         count=$(( count + 1 ))
     done < <(export LC_ALL=C TZ=UTC; exec stat -L -c '%Y|%y|%d:%i' -- "${inputs[@]}" 2>/dev/null)
     # A racy parent's partial value must also miss after the input ages.

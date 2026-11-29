@@ -5,9 +5,16 @@
 _dotfiles_env_store() {
     [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
     [[ -n "$_dotfiles_env_current" && "$_dotfiles_env_racy" == 0 ]] || return 0
-    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4"
-    [[ ! -d "${XDG_CACHE_HOME:-$HOME/.cache}" || -w "${XDG_CACHE_HOME:-$HOME/.cache}" ]] || return 0
-    [[ ! -d "$cache" || -w "$cache" ]] || return 0
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4" ancestor
+    ancestor="$cache"
+    while [[ ! -e "$ancestor" && ! -L "$ancestor" ]]; do
+        case "$ancestor" in
+            /*) ancestor="${ancestor%/*}"; ancestor="${ancestor:-/}" ;;
+            */*) ancestor="${ancestor%/*}" ;;
+            *) ancestor=. ;;
+        esac
+    done
+    [[ -d "$ancestor" && -w "$ancestor" ]] || return 0
     (
     local stage file reference candidate suffix metadata date target identity i=0 slot failglob=0 nullglob=0
     local pattern='^[A-Za-z0-9]+\.[0-9]+$'

@@ -54,6 +54,46 @@ class Freshness(unittest.TestCase):
                     env = self.shell(shell, env)
                 self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
 
+    def test_readonly_missing_cache_ancestor_never_starts_writer(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        log = self.root / "mkdir-calls"
+        stub = bin_dir / "mkdir"
+        stub.write_text('#!/bin/sh\nprintf "mkdir\\n" >> "$CACHE_WRITE_LOG"\nexec /bin/mkdir "$@"\n')
+        stub.chmod(0o755)
+        self.write(self.home / ".shell.env", 'export MY_LIBPATH="$HOME/lib${MY_LIBPATH:+:$MY_LIBPATH}"\n')
+        for shell in ("bash", "zsh"):
+            for location in ("home", "xdg"):
+                with self.subTest(shell=shell, location=location):
+                    env = dict(self.env, PATH=str(bin_dir) + ":/usr/bin:/bin", CACHE_WRITE_LOG=str(log))
+                    if location == "home":
+                        env.pop("XDG_CACHE_HOME")
+                        self.home.chmod(0o555)
+                    else:
+                        env["XDG_CACHE_HOME"] = str(self.cache / "absent" / "nested")
+                        self.cache.chmod(0o555)
+                    try:
+                        log.write_text("")
+                        for _ in range(3):
+                            env = self.shell(shell, env)
+                        self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
+                        self.assertEqual(log.read_text(), "")
+                    finally:
+                        self.home.chmod(0o755)
+                        self.cache.chmod(0o755)
+
+    def test_unset_epochseconds_under_nounset_keeps_recent_input_racy(self):
+        cases = (
+            ("fallback", "unset EPOCHSECONDS; set -u", time.time_ns()),
+            ("unavailable", 'unset EPOCHSECONDS; set -u; printf() { [[ "$1" != -v ]] || return 1; builtin printf "$@"; }', time.time_ns() - 10_000_000_000),
+        )
+        for label, before, stamp in cases:
+            with self.subTest(clock=label):
+                self.write(self.home / ".shell.env", "export CLOCK_VALUE=partial\n", stamp)
+                parent = self.shell("bash", before=before)
+                self.assertTrue(parent["_DOTFILES_ENV_FINGERPRINT"].endswith("racy|"))
+                self.assertFalse((self.cache / "dotfiles/env-v4/current").exists())
+
     def test_recent_same_mtime_save_is_not_cached(self):
         for shell in ("bash", "zsh"):
             with self.subTest(shell=shell):

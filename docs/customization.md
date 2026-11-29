@@ -147,7 +147,9 @@ These untracked files keep machine-specific settings out of the repo:
   SSH command shells. Both `reload` and `reload --soft` reread the main file
   and fragments. An allowed `.envrc` still wins over these machine settings.
   Bash `failglob` and `nullglob` are saved and restored around environment
-  discovery. With Zsh `csh_null_glob` enabled, `reload --soft` can emit
+  discovery. With Bash `set -f` or Zsh `no_glob` in the caller, environment
+  fragments do not load; this is a pre-existing limit. With Zsh `csh_null_glob`
+  enabled, `reload --soft` can emit
   a "no match" diagnostic when there are no matching fragments; the remaining
   startup continues. The default glob options are quiet.
 - `~/.shell.local`: sourced near the end of interactive startup in both shells.
@@ -205,6 +207,12 @@ references or companion links can hide edits. Concurrent writers can each
 leave references for the same change; deleting the cache safely rebuilds it.
 An unwritable cache uses `stat` but still skips equal inherited inputs. See the
 [cache design and races](architecture.md#runtime-layers) for details.
+
+A shell loaded inside that recent-save window retains its racy fingerprint
+until it is reloaded. Each direct child rereads the inputs; grandchildren can
+skip after their parent has the aged fingerprint. Start a new shell or reload
+after the input has aged past the margin (up to almost two seconds) to clear it.
+`dotfiles verify` lists these stale running shells. Inputs must be idempotent.
 
 An already-active direnv project defers machine-layer refreshes so project
 overrides and direnv's restore base stay correct. A shell starting outside the
