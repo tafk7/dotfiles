@@ -1,7 +1,53 @@
 #!/bin/bash
-# Loaded only on a cache miss, after environment composition. The reader and
-# audit never write. References are immutable; current is an atomic snapshot.
+# Loaded only on metadata or composition misses. Capture is read-only; the
+# writer publishes immutable references and an atomic index after composition.
 # shellcheck disable=SC2154  # arrays populated by env-fingerprint.sh
+_dotfiles_env_capture() {
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
+    local directory_link="$1" valid=1 count=0 captured seconds nano line rest date identity slot file target
+    local LC_ALL=C
+    _dotfiles_env_metadata=() _dotfiles_env_dates=() _dotfiles_env_targets=()
+    _dotfiles_env_current="$_dotfiles_env_input_names"
+    # Integer epoch seconds are builtins in Bash and in Zsh's datetime module.
+    # Keep recent inputs racy for at least a full coarse filesystem clock tick.
+    captured="${EPOCHSECONDS:-}"
+    if [[ -z "$captured" ]]; then
+        if [[ -n "${BASH_VERSION:-}" ]]; then
+            printf -v captured '%(%s)T' -1 2>/dev/null || captured=""
+        elif [[ -n "${ZSH_VERSION:-}" ]]; then
+            zmodload zsh/datetime 2>/dev/null || true
+            captured="${EPOCHSECONDS:-}"
+        fi
+    fi
+    case "$captured" in ''|*[!0-9]*) captured=""; _dotfiles_env_racy=1 ;; esac
+    # Cold/changed/corrupt cache only. Capture timestamps before sourcing, so
+    # an edit during composition cannot acquire a falsely current reference.
+    while IFS= read -r line; do
+        seconds="${line%%|*}" rest="${line#*|}"
+        date="${rest%%|*}" identity="${rest#*|}"
+        nano="${date#*.}" nano="${nano%% *}"
+        slot=$count
+        [[ -z "${ZSH_VERSION:-}" ]] || slot=$(( count + 1 ))
+        file="${_dotfiles_env_files[slot]}" target=""
+        if [[ -L "$file" ]] || { (( directory_link )) && [[ "$file" == "$HOME/.shell.env.d/"* ]]; }; then
+            IFS= read -r -d '' target < <(readlink -fz -- "$file" 2>/dev/null) || valid=0
+            _dotfiles_env_metadata+=("$seconds.$nano.link.${identity/:/.}")
+            _dotfiles_env_current+="${seconds}:${nano}:link:$identity|"
+        else
+            _dotfiles_env_metadata+=("$seconds.$nano")
+            _dotfiles_env_current+="$seconds:$nano|"
+        fi
+        _dotfiles_env_dates+=("$date") _dotfiles_env_targets+=("$target")
+        if [[ -n "$captured" ]] && (( seconds >= captured - 1 && seconds <= captured + 1 )); then _dotfiles_env_racy=1; fi
+        count=$(( count + 1 ))
+    done < <(export LC_ALL=C TZ=UTC; exec stat -L -c '%Y|%y|%d:%i' -- "${_dotfiles_env_files[@]}" 2>/dev/null)
+    # A racy parent's partial value must also miss after the input ages.
+    (( _dotfiles_env_racy == 0 )) || _dotfiles_env_current+="racy|"
+    (( valid && count == ${#_dotfiles_env_files[@]} )) || _dotfiles_env_current=""
+    return 0
+}
+
+# The audit never calls the writer.
 _dotfiles_env_store() {
     [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
     [[ -n "$_dotfiles_env_current" && "$_dotfiles_env_racy" == 0 ]] || return 0

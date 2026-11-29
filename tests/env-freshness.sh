@@ -77,7 +77,8 @@ _DOTFILES_ENV_LOADED=1 _DOTFILES_ENV_FINGERPRINT='' bash -lc \
 
 # Read-only discovery handles Git refs without spawning Git; a cache miss
 # batches metadata, follows targets, and notices same-size mtime changes.
-mkdir -p "$TEST_ROOT/repo/.git/refs/heads"
+mkdir -p "$TEST_ROOT/repo/.git/refs/heads" "$TEST_ROOT/repo/shell"
+cp "$ROOT/shell/env-cache.sh" "$TEST_ROOT/repo/shell/env-cache.sh"
 printf 'ref: refs/heads/main\n' > "$TEST_ROOT/repo/.git/HEAD"
 printf '%040d\n' 1 > "$TEST_ROOT/repo/.git/refs/heads/main"
 printf '#!/bin/sh\nprintf "call\\n" >> "$STAT_CALLS"\nexec /usr/bin/stat "$@"\n' > "$TEST_ROOT/bin/stat"

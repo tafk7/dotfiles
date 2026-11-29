@@ -22,7 +22,7 @@ if [[ "$_dotfiles_env_racy" == 0 && -n "$_dotfiles_env_current" && "${_DOTFILES_
     if [[ "$_dotfiles_env_cache_hit" == 0 ]]; then
         source "$DOTFILES_DIR/shell/env-cache.sh"
         _dotfiles_env_store
-        unset -f _dotfiles_env_store
+        unset -f _dotfiles_env_store _dotfiles_env_capture
     fi
     unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_racy \
         _dotfiles_env_input_names _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates _dotfiles_env_targets
@@ -224,7 +224,7 @@ unset -f _dotfiles_env_finish_path
 if [[ "$_dotfiles_env_cache_hit" == 0 ]]; then
     source "$DOTFILES_DIR/shell/env-cache.sh"
     _dotfiles_env_store
-    unset -f _dotfiles_env_store
+    unset -f _dotfiles_env_store _dotfiles_env_capture
 fi
 export _DOTFILES_ENV_FINGERPRINT="$_dotfiles_env_current"
 unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_inherited_path _dotfiles_env_previous_path \

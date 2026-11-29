@@ -5,7 +5,7 @@
 _dotfiles_env_fingerprint() {
     [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
     local gitdir="${DOTFILES_DIR:-}/.git" common head="" revision="" ref line file
-    local LC_ALL=C failglob=0 nullglob=0 count=0 directory_link=0 linked=0 captured slot identity target date
+    local LC_ALL=C failglob=0 nullglob=0 directory_link=0 identity target
     local -a inputs=() fragments=()
     if [[ -f "$gitdir" ]]; then
         IFS= read -r line < "$gitdir" || true
@@ -77,19 +77,17 @@ _dotfiles_env_fingerprint() {
                 reference="${rest%%|*}" rest="${rest#*|}"
                 [[ -n "$reference" && -e "$cache/$reference" \
                     && ! "$file" -nt "$cache/$reference" && ! "$cache/$reference" -nt "$file" ]] || { valid=0; break; }
-                linked=0
-                if [[ -L "$file" ]] || { (( directory_link )) && [[ "$file" == "$HOME/.shell.env.d/"* ]]; }; then linked=1; fi
-                content="${reference#ref.}"
-                seconds="${content%%.*}" content="${content#*.}"
-                nano="${content%%.*}" content="${content#*.}"
-                if (( linked )); then
+                # Keep timestamp tails until formatting the fingerprint; the
+                # index regex has already validated their field structure.
+                seconds="${reference#ref.}" nano="${seconds#*.}" content="${nano#*.}"
+                if [[ -L "$file" ]] || { (( directory_link )) && [[ "$file" == "$HOME/.shell.env.d/"* ]]; }; then
                     [[ "$content" == link.* && "$file" -ef "$cache/$reference.target" ]] || { valid=0; break; }
                     identity="${content#link.}"
                     target="${identity#*.}"
-                    _dotfiles_env_current+="${seconds}:${nano}:link:${identity%%.*}:${target%%.*}|"
+                    _dotfiles_env_current+="${seconds%%.*}:${nano%%.*}:link:${identity%%.*}:${target%%.*}|"
                 else
                     [[ "$content" != link.* ]] || { valid=0; break; }
-                    _dotfiles_env_current+="$seconds:$nano|"
+                    _dotfiles_env_current+="${seconds%%.*}:${nano%%.*}|"
                 fi
             done
             [[ -z "$rest" ]] || valid=0
@@ -100,46 +98,10 @@ _dotfiles_env_fingerprint() {
     (( valid )) && return 0
 
     _dotfiles_env_cache_hit=0
-    valid=1
     _dotfiles_env_input_names="$saved"
     _dotfiles_env_files=("${inputs[@]}")
-    _dotfiles_env_metadata=() _dotfiles_env_dates=() _dotfiles_env_targets=()
-    _dotfiles_env_current="$saved"
-    # Integer epoch seconds are builtins in Bash and in Zsh's datetime module.
-    # Keep recent inputs racy for at least a full coarse filesystem clock tick.
-    captured="${EPOCHSECONDS:-}"
-    if [[ -z "$captured" ]]; then
-        if [[ -n "${BASH_VERSION:-}" ]]; then
-            printf -v captured '%(%s)T' -1 2>/dev/null || captured=""
-        elif [[ -n "${ZSH_VERSION:-}" ]]; then
-            zmodload zsh/datetime 2>/dev/null || true
-            captured="${EPOCHSECONDS:-}"
-        fi
-    fi
-    case "$captured" in ''|*[!0-9]*) captured=""; _dotfiles_env_racy=1 ;; esac
-    # Cold/changed/corrupt cache only. Capture timestamps before sourcing, so
-    # an edit during composition cannot acquire a falsely current reference.
-    while IFS= read -r line; do
-        seconds="${line%%|*}" rest="${line#*|}"
-        date="${rest%%|*}" identity="${rest#*|}"
-        nano="${date#*.}" nano="${nano%% *}"
-        slot=$count
-        [[ -z "${ZSH_VERSION:-}" ]] || slot=$(( count + 1 ))
-        file="${inputs[slot]}" target=""
-        if [[ -L "$file" ]] || { (( directory_link )) && [[ "$file" == "$HOME/.shell.env.d/"* ]]; }; then
-            IFS= read -r -d '' target < <(readlink -fz -- "$file" 2>/dev/null) || valid=0
-            _dotfiles_env_metadata+=("$seconds.$nano.link.${identity/:/.}")
-            _dotfiles_env_current+="${seconds}:${nano}:link:$identity|"
-        else
-            _dotfiles_env_metadata+=("$seconds.$nano")
-            _dotfiles_env_current+="$seconds:$nano|"
-        fi
-        _dotfiles_env_dates+=("$date") _dotfiles_env_targets+=("$target")
-        if [[ -n "$captured" ]] && (( seconds >= captured - 1 && seconds <= captured + 1 )); then _dotfiles_env_racy=1; fi
-        count=$(( count + 1 ))
-    done < <(export LC_ALL=C TZ=UTC; exec stat -L -c '%Y|%y|%d:%i' -- "${inputs[@]}" 2>/dev/null)
-    # A racy parent's partial value must also miss after the input ages.
-    (( _dotfiles_env_racy == 0 )) || _dotfiles_env_current+="racy|"
-    (( valid && count == ${#inputs[@]} )) || _dotfiles_env_current=""
+    source "$DOTFILES_DIR/shell/env-cache.sh"
+    _dotfiles_env_capture "$directory_link"
+    unset -f _dotfiles_env_capture _dotfiles_env_store
     return 0
 }
