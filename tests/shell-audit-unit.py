@@ -89,6 +89,11 @@ export ACTUAL_KEY=hidden
         self.assertIn("ACTUAL_KEY\t", output)
         self.assertNotIn("could not parse", output)
 
+    def test_substitution_comment_does_not_close_its_value(self):
+        output = self.report("SAFE=$(printf data # )\nVALUE_SECRET=hidden\n)\nexport ACTUAL_KEY=hidden\n")
+        self.assertNotIn("VALUE_SECRET", output)
+        self.assertIn("ACTUAL_KEY\t", output)
+
     def test_assignment_continuation(self):
         output = self.report("A_KEY=one \\\nB_TOKEN=two command\n")
         self.assertIn("A_KEY\t", output)

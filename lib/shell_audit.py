@@ -70,6 +70,17 @@ def assignment_names(text: str) -> set[str]:
     index = 0
     while index < len(text):
         char = text[index]
+        # A comment in a substitution/list cannot close its enclosing value.
+        boundary = not word
+        if stack and stack[-1] == ")" and index and (text[index - 1].isspace() or text[index - 1] in ";&|()"):
+            cursor = index - 2
+            while cursor >= 0 and text[cursor] == "\\":
+                cursor -= 1
+            boundary = (index - 2 - cursor) % 2 == 0
+        if char == "#" and (not stack or stack[-1] == ")") and boundary:
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
         if char == "\\" and (not stack or stack[-1] != "'"):
             if text[index:index + 2] == "\\\n":
                 index += 2
@@ -151,10 +162,6 @@ def assignment_names(text: str) -> set[str]:
         elif char == "(" and word and word[-1] == "=":
             word.append(char)
             stack.append(")")
-        elif char == "#" and not word:
-            end = text.find("\n", index)
-            index = len(text) if end < 0 else end
-            continue
         elif char.isspace() or char in ";&|()":
             if word:
                 words.append("".join(word))
