@@ -48,6 +48,11 @@ local EIGHTH_KEY=eight
                      "FIFTH_KEY", "SIXTH_TOKEN", "SEVENTH_SECRET", "EIGHTH_KEY"):
             self.assertIn(name + "\t", output)
 
+    def test_here_document_data_is_not_an_assignment(self):
+        output = self.report("cat <<'DATA'\nVALUE_SECRET=hidden\nDATA\nexport ACTUAL_KEY=hidden\n")
+        self.assertNotIn("VALUE_SECRET", output)
+        self.assertIn("ACTUAL_KEY\t", output)
+
     def test_symlink_loop_does_not_stop_audit(self):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
@@ -62,6 +67,20 @@ local EIGHTH_KEY=eight
                     shell_audit.audit_inputs(home)
             self.assertIn("00-loop.sh", stream.getvalue())
             self.assertIn("AFTER_KEY\t", stream.getvalue())
+
+    def test_denied_process_reads_have_one_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "uptime").write_text("1000 1000\n")
+            for pid in range(1, 148):
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / "stat").write_text(f"{pid} (worker) " + " ".join(["S"] + ["0"] * 19))
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream), patch.object(Path, "read_bytes", side_effect=PermissionError):
+                shell_audit.audit_processes("current", minimum_age=0, proc_root=root)
+            self.assertEqual(len(stream.getvalue().splitlines()), 1)
+            self.assertIn("147 process(es)", stream.getvalue())
 
 
 if __name__ == "__main__":

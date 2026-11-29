@@ -67,7 +67,7 @@ def assignment_names(text: str) -> set[str]:
     omits computed/quoted names; it does not evaluate shell syntax or expansions.
     """
     words, word, stack = [], [], []
-    index = 0
+    index = line_start = 0
     while index < len(text):
         char = text[index]
         if char == "\\" and (not stack or stack[-1] != "'"):
@@ -95,6 +95,14 @@ def assignment_names(text: str) -> set[str]:
                 stack.pop()
             elif stack[-1] == ")" and char == "(":
                 stack.append(")")
+        elif text[index:index + 2] == "<<":
+            if word:
+                words.append("".join(word))
+                word = []
+            strip_tabs = text[index:index + 3] == "<<-"
+            words.append("<<-" if strip_tabs else "<<")
+            index += 3 if strip_tabs else 2
+            continue
         elif char == "#" and not word:
             end = text.find("\n", index)
             index = len(text) if end < 0 else end
@@ -105,6 +113,28 @@ def assignment_names(text: str) -> set[str]:
                 word = []
             if char == "\n" or char in ";&|()":
                 words.append(";")
+            if char == "\n":
+                line = words[line_start:]
+                cursor = index + 1
+                for position, token in enumerate(line):
+                    if token not in ("<<", "<<-"):
+                        continue
+                    try:
+                        delimiter, = shlex.split(line[position + 1])
+                    except (IndexError, ValueError):
+                        return set()
+                    while cursor < len(text):
+                        end = text.find("\n", cursor)
+                        end = len(text) if end < 0 else end
+                        data = text[cursor:end]
+                        cursor = end + 1
+                        if (data.lstrip("\t") if token == "<<-" else data) == delimiter:
+                            break
+                    else:
+                        return set()
+                line_start = len(words)
+                index = cursor
+                continue
         else:
             word.append(char)
         index += 1
@@ -171,7 +201,7 @@ def audit_input(path: Path, layer: str, default_owner: str, double_sources: set[
 def audit_inputs(home: Path) -> None:
     try:
         double_sources = source_names((home / ".shell.env").read_text(errors="replace"), home)
-    except OSError:
+    except (OSError, RuntimeError):
         double_sources = set()
     reported = set()
     for path, layer, default_owner in inputs(home):
