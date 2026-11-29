@@ -142,7 +142,10 @@ cache private, as with the machine input files themselves.
 Metadata checks are snapshots, so an edit after a shell's last check reaches the
 next shell. The index uses length-prefixed input names and delimited reference
 names, so input names may contain spaces, newlines or delimiters. It is read to
-EOF in one builtin call; embedded NUL bytes or truncated records are corrupt.
+EOF in one snapshot with Bash's builtin read or zsh/mapfile; embedded NUL bytes
+or truncated records are corrupt. Zsh falls back to read if the module is
+unavailable or the caller already owns an ordinary mapfile parameter. A module
+loaded for this read is unloaded immediately afterwards.
 Environment fragments should be small text files.
 
 The separate POSIX `_DOTFILES_BASE_ENV` guard remains once per process tree.

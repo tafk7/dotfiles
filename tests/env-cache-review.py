@@ -54,6 +54,85 @@ class Freshness(unittest.TestCase):
                     env = self.shell(shell, env)
                 self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
 
+    def test_index_prefix_is_literal_byte_data(self):
+        home = self.root / ("home-\u00e5-[*?]" + "-long" * 20)
+        home.mkdir()
+        fragments = home / ".shell.env.d"
+        fragments.mkdir()
+        self.write(fragments / "10-\u03bb-[*?]|line\n.sh", "export LITERAL_VALUE=correct\n")
+        expected = None
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                env = self.env | {"HOME": str(home), "LC_ALL": "C.UTF-8"}
+                parent = self.shell(shell, env)
+                child = self.shell(shell, parent, before='source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 1 ]] || exit 80')
+                self.assertEqual(child["LITERAL_VALUE"], "correct")
+                self.assertEqual(parent["_DOTFILES_ENV_FINGERPRINT"], child["_DOTFILES_ENV_FINGERPRINT"])
+                if expected is not None:
+                    self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], expected)
+                expected = child["_DOTFILES_ENV_FINGERPRINT"]
+                # Damaging a byte in the framing prefix must cause a miss even
+                # when the remaining references are valid.
+                index = self.cache / "dotfiles/env-v4/current"
+                data = index.read_bytes()
+                index.write_bytes(data.replace(b"v4|", b"v4?", 1))
+                result = subprocess.run(
+                    [shell, "-c", 'source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 0 ]]'],
+                    env=parent, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stderr, b"")
+                self.shell(shell, env)
+
+    def test_path_membership_preserves_literal_keys(self):
+        marker = self.root / "must-not-run"
+        entries = ["/usr/bin", "/bin", "@", "*", str(self.root / "space [*?]"),
+                   str(self.root / "quote'\"\\"), f"$(/usr/bin/touch {marker})", str(self.root / "\u03bb")]
+        expected = ":".join(entries)
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                arguments = [shell, "--noprofile", "--norc", "-c"] if shell == "bash" else [shell, "-dfc"]
+                body = '''set -u
+source "$DOTFILES_DIR/shell/env-path.sh"
+_dotfiles_env_previous_path=""
+_dotfiles_env_inherited_path="$PATH"
+_dotfiles_env_finish_path
+[[ "$PATH" == "$EXPECTED" && "$_DOTFILES_ENV_PATH" == "$EXPECTED" ]]
+'''
+                result = subprocess.run(arguments + [body], env=self.env | {"PATH": expected + ":*:@:", "EXPECTED": expected}, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stderr, b"")
+                self.assertFalse(marker.exists())
+
+    def test_zsh_buffered_index_preserves_corruption_checks(self):
+        self.write(self.home / ".shell.env", "export BUFFER_VALUE=correct\n")
+        parent = self.shell("zsh")
+        index = self.cache / "dotfiles/env-v4/current"
+        original = index.read_bytes()
+        self.assertFalse(original.endswith(b"\n"))
+        for damage in (original + b"\0", original + b"\n", original[:-1], b"foreign" + original):
+            with self.subTest(damage=damage[-8:]):
+                index.write_bytes(damage)
+                result = subprocess.run(
+                    ["zsh", "-dfc", 'set -eu; source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 0 ]]'],
+                    env=parent, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(index.read_bytes(), damage)
+        index.write_bytes(original)
+        self.assertEqual(self.shell("zsh", parent)["BUFFER_VALUE"], "correct")
+
+    def test_zsh_buffered_reader_falls_back_without_overwriting_caller(self):
+        self.write(self.home / ".shell.env", "export BUFFER_VALUE=correct\n")
+        parent = self.shell("zsh")
+        for before, after in (
+            ('typeset -A mapfile=(sentinel preserved); set -eu', '[[ "${mapfile[sentinel]}" == preserved ]] || exit 80'),
+            ('typeset mapfile=preserved; set -eu', '[[ "$mapfile" == preserved ]] || exit 80'),
+            ('zmodload() { return 1; }; set -eu', '[[ "$BUFFER_VALUE" == correct ]] || exit 81'),
+        ):
+            with self.subTest(before=before):
+                child = self.shell("zsh", parent, before=before, after=after)
+                self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], parent["_DOTFILES_ENV_FINGERPRINT"])
+
     def test_missing_capture_helper_never_freezes_children(self):
         repo = self.root / "partial-copy"
         (repo / "shell").mkdir(parents=True)

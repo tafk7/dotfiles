@@ -83,6 +83,28 @@ class StartupPasses(unittest.TestCase):
                 os.utime(path, (1_000_000_001, 1_000_000_001))
                 self.run_shell(shell, "interactive", '[[ "$STARTUP_VALUE" == two ]] || exit 91', env=parent)
 
+    def test_zsh_index_reader_preserves_module_and_parameter_state(self):
+        entry = self.fixture.tree / "entry/zshenv"
+        original, stamp = entry.read_text(), entry.stat()
+        setups = (
+            ("", False, '[[ "${+mapfile}" == 0 ]] || exit 92'),
+            ("zmodload zsh/mapfile\n", True, '[[ "${+mapfile}" == 1 && "${(t)mapfile}" == association*special* ]] || exit 93'),
+            ("zmodload -F zsh/mapfile -p:mapfile\n", True, '[[ "${+mapfile}" == 0 ]] || exit 93'),
+            ("typeset mapfile=preserved\n", False, '[[ "${+mapfile}" == 1 && "$mapfile" == preserved ]] || exit 94'),
+        )
+        for setup, preloaded, assertion in setups:
+            entry.write_text(setup + original)
+            os.utime(entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            for damage in ("matching", "missing", "corrupt"):
+                with self.subTest(preloaded=preloaded, damage=damage, setup=setup):
+                    index = self.fixture.root / "cache/dotfiles/env-v4/current"
+                    if damage == "missing":
+                        index.unlink(missing_ok=True)
+                    elif damage == "corrupt":
+                        index.write_bytes(index.read_bytes() + b"\0")
+                    modules = '[[ "$(zmodload -L)" == *zsh/mapfile* ]]' if preloaded else '[[ "$(zmodload -L)" != *zsh/mapfile* ]]'
+                    self.run_shell("zsh", "interactive", assertion + '; ' + modules + ' || exit 95')
+
 
 if __name__ == "__main__":
     unittest.main()

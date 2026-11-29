@@ -59,7 +59,7 @@ _dotfiles_env_fingerprint() {
     # No cache, reads or writes are needed for a Git checkout without inputs.
     (( ${#inputs[@]} )) || return 0
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4"
-    local saved reference rest seconds nano content valid=1
+    local saved reference rest seconds nano content valid=1 mapfile_loaded=0 mapfile_read=0
     local pattern='^(ref\.-?[0-9]+\.[0-9]+\.(link\.[0-9]+\.[0-9]+\.)?[A-Za-z0-9]+\.[0-9]+\|)+$'
     [[ ! -L "$HOME/.shell.env.d" ]] || directory_link=1
     saved="$_dotfiles_env_current"
@@ -67,9 +67,30 @@ _dotfiles_env_fingerprint() {
         # One read holds one atomic snapshot. EOF is expected; an embedded NUL
         # is corrupt. Length-prefixed input names may contain newlines or '|'.
         content=""
-        if IFS= read -r -d '' content 2>/dev/null < "$cache/current"; then valid=0; fi
-        [[ "$content" == "$saved"* ]] || valid=0
-        rest="${content#"$saved"}"
+        # Zsh's ordinary read uses one syscall per byte. The module retains
+        # NULs and trailing newlines; leave a caller's own mapfile alone.
+        # shellcheck disable=SC2296  # Zsh parameter existence/type flags
+        if [[ -n "${ZSH_VERSION:-}" ]] && { (( ! ${+mapfile} )) || [[ "${(t)mapfile}" == association*special* ]]; }; then
+            if zmodload -e zsh/mapfile; then mapfile_loaded=1; fi
+            # Preserve a preloaded module whose mapfile feature was disabled.
+            # shellcheck disable=SC2296  # Zsh parameter existence flag
+            if (( ! mapfile_loaded || ${+mapfile} )) && zmodload -F zsh/mapfile p:mapfile 2>/dev/null; then
+                # shellcheck disable=SC2154  # special parameter from zsh/mapfile
+                content="${mapfile[$cache/current]:-}" 2>/dev/null || valid=0
+                mapfile_read=1
+                [[ "$content" != *$'\0'* ]] || valid=0
+            fi
+            # The special parameter can write/delete files. Do not leave it
+            # in a caller that had not already loaded this module.
+            (( mapfile_loaded )) || zmodload -u zsh/mapfile 2>/dev/null || true
+        fi
+        if (( ! mapfile_read )); then
+            if IFS= read -r -d '' content 2>/dev/null < "$cache/current"; then valid=0; fi
+        fi
+        # This prefix is literal data, including any glob characters in names.
+        # Slicing avoids Bash's costly conversion of a long quoted glob pattern.
+        [ "${content:0:${#saved}}" = "$saved" ] || valid=0
+        rest="${content:${#saved}}"
         # Validate all reference names once: no foreign paths or partial records.
         [[ "$rest" =~ $pattern ]] || valid=0
         if (( valid )); then

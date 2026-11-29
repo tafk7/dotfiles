@@ -6,6 +6,7 @@ _dotfiles_env_finish_path() {
     local entry output="" seen=":" anchor="" i index had_noglob=0
     local IFS=: inherited_path="${_dotfiles_env_inherited_path:-}" previous_path="${_dotfiles_env_previous_path:-}"
     local -a layer=() inherited=() anchors=() additions=()
+    local -A known=()
     if [[ -n "${ZSH_VERSION:-}" ]]; then
         # shellcheck disable=SC2296,SC2206
         layer=("${(@s/:/)PATH}")
@@ -21,11 +22,17 @@ _dotfiles_env_finish_path() {
         (( had_noglob )) || set +f
     fi
     for entry in "${layer[@]}"; do
-        [[ -n "$entry" && "$seen" != *":$entry:"* ]] || continue
-        seen+="$entry:"
+        # Prefix keys so literal '*' and '@' directories are ordinary keys.
+        [[ -n "$entry" && -z "${known[x$entry]:-}" ]] || continue
+        known[x$entry]=1
         output+="${output:+:}$entry"
     done
     export _DOTFILES_ENV_PATH="$output"
+    # A fresh tree has no earlier layer output or inherited additions to merge.
+    if [[ -z "$previous_path" ]]; then
+        export PATH="$output"
+        return 0
+    fi
     if [[ -n "$previous_path" ]]; then
         # Anchor additions to the nearest preceding layer directory that still
         # exists. Additions before the first one remain first (harness prepend).
