@@ -148,7 +148,7 @@ def assignment_names(text: str) -> set[str]:
                 stack.pop()
             elif stack[-1].endswith(")") and char == "(":
                 stack.append(stack[-1])
-        elif char == "(" and ASSIGNMENT.fullmatch("".join(word)):
+        elif char == "(" and word and word[-1] == "=":
             word.append(char)
             stack.append(")")
         elif char == "#" and not word:

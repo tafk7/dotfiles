@@ -54,9 +54,10 @@ local EIGHTH_KEY=eight
         self.assertIn("ACTUAL_KEY\t", output)
 
     def test_array_values_are_never_names(self):
-        values = ("dGhpc0tleQabcKEY", "ARRAY_SECRET", "APPEND_TOKEN")
+        values = ("dGhpc0tleQabcKEY", "ARRAY_SECRET", "APPEND_TOKEN", "INDEX_SECRET")
         output = self.report('''TOKENS=(dGhpc0tleQabcKEY== 'ARRAY_SECRET=hidden')
 TOKENS+=(APPEND_TOKEN=hidden)
+SAFE[1]=(INDEX_SECRET=hidden)
 export ACTUAL_KEY=hidden
 ''')
         self.assertIn("ACTUAL_KEY\t", output)
