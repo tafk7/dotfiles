@@ -135,6 +135,8 @@ These untracked files keep machine-specific settings out of the repo:
   for `EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`, `PAGER`, and `LESS`;
   an allowed `.envrc` overrides it in turn. Keep it to plain `export`
   lines: it runs in startup-critical, non-interactive shells.
+  Keep assignments idempotent: refreshes reapply them to inherited non-PATH
+  values. Blindly prepending to another variable can stack entries.
 - `~/.shell.env.d/*.sh`: optional environment fragments, sourced in filename
   order after `~/.shell.env` in Bash and Zsh. Only readable regular files
   (or symlinks to them) are sourced; missing or empty directories are fine.
@@ -144,7 +146,8 @@ These untracked files keep machine-specific settings out of the repo:
   shells under long-lived parents, including agents' `bash -lc`, `zsh -c` and
   SSH command shells. Both `reload` and `reload --soft` reread the main file
   and fragments. An allowed `.envrc` still wins over these machine settings.
-  With Bash `failglob` or Zsh `csh_null_glob` enabled, `reload --soft` can emit
+  Bash `failglob` and `nullglob` are saved and restored around environment
+  discovery. With Zsh `csh_null_glob` enabled, `reload --soft` can emit
   a "no match" diagnostic when there are no matching fragments; the remaining
   startup continues. The default glob options are quiet.
 - `~/.shell.local`: sourced near the end of interactive startup in both shells.
@@ -178,18 +181,29 @@ occurrence, so the directory wins even if it was already inherited later on
 PATH. Reload rereads the fragment and removes duplicates; nested shells inherit
 the exported PATH and skip recomposition when the inputs match. On a refresh,
 PATH is rebuilt from its recorded base, preserving additions made afterwards by
-a harness at their previous positions. A removed fragment's PATH contribution
-goes away, but its other exported variables persist until a fresh process tree.
+a harness at their previous positions. A refresh restores PATH directories
+a harness removed from the base or layer output. A removed fragment's PATH
+contribution goes away unless it was already in the recorded base. New tmux
+panes take the server's composed PATH as base, so removed fragment entries can
+remain there until `dotfiles refresh` updates the server environment. Removing
+an export line or a fragment leaves its other variables in the loaded parent
+and its children until a fresh process tree, including removed secret exports.
 When migrating from the old once-per-tree guard, the inherited PATH becomes the
 first recorded base; use a fresh tree to retire entries it already contained.
 
 Startup checks a metadata-only cache under
-`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3/`. Matching shells use builtins
+`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4/`. Matching shells use builtins
 and do not rewrite it; changed inputs rebuild its index and immutable timestamp
 references. A corrupt or deleted cache rebuilds automatically. It stores no
 fragment values. Files copied with preserved older or newer mtimes still refresh.
-An edit preserving the exact nanosecond mtime is not detected until `reload` or
-a fresh process tree, even if its size changes. See the
+Symlink retargets are also checked by target identity. Recent saves remain
+uncached for a one-second capture margin because writes within a clock tick
+can share an exact mtime. Once an input has aged and its reference is published,
+an edit retaining that exact mtime is not detected until `reload` or a fresh
+process tree, even if its size changes. Keep the cache private: replacing its
+references or companion links can hide edits. Concurrent writers can each
+leave references for the same change; deleting the cache safely rebuilds it.
+An unwritable cache uses `stat` but still skips equal inherited inputs. See the
 [cache design and races](architecture.md#runtime-layers) for details.
 
 An already-active direnv project defers machine-layer refreshes so project

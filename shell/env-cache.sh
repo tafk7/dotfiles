@@ -2,11 +2,15 @@
 # Loaded only on a cache miss, after environment composition. The reader and
 # audit never write. References are immutable; current is an atomic snapshot.
 # shellcheck disable=SC2154  # arrays populated by env-fingerprint.sh
-_dotfiles_env_store() (
-    [[ -n "$_dotfiles_env_current" ]] || return 0
-    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3"
-    local stage file reference candidate metadata date i=0 slot nomatch=0
-    local pattern='^ref\.-?[0-9]+\.[0-9]+\.[A-Za-z0-9]+\.[0-9]+$'
+_dotfiles_env_store() {
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
+    [[ -n "$_dotfiles_env_current" && "$_dotfiles_env_racy" == 0 ]] || return 0
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4"
+    [[ ! -d "${XDG_CACHE_HOME:-$HOME/.cache}" || -w "${XDG_CACHE_HOME:-$HOME/.cache}" ]] || return 0
+    [[ ! -d "$cache" || -w "$cache" ]] || return 0
+    (
+    local stage file reference candidate suffix metadata date target identity i=0 slot failglob=0 nullglob=0
+    local pattern='^[A-Za-z0-9]+\.[0-9]+$'
     local -a references=() matches=()
     umask 077
     [[ -d "$cache" ]] || mkdir -p -- "$cache" 2>/dev/null || return 0
@@ -21,16 +25,20 @@ _dotfiles_env_store() (
         date="${_dotfiles_env_dates[slot]}"
         # Reuse immutable references for unchanged inputs, even if a changed
         # name list or a corrupt index required a new snapshot.
-        if [[ -n "${ZSH_VERSION:-}" ]] && [[ -o nomatch ]]; then
-            nomatch=1
-            unsetopt nomatch
+        if [[ -n "${BASH_VERSION:-}" ]]; then
+            if shopt -q failglob; then failglob=1; fi
+            if shopt -q nullglob; then nullglob=1; fi
+            shopt -u failglob nullglob
         fi
         matches=("$cache"/ref."$metadata".*)
-        (( nomatch == 0 )) || setopt nomatch
+        if (( failglob )); then shopt -s failglob; fi
+        if (( nullglob )); then shopt -s nullglob; fi
         reference=""
         for candidate in "${matches[@]}"; do
-            [[ "${candidate##*/}" =~ $pattern && -f "$candidate" && -O "$candidate" && ! -L "$candidate" && ! -s "$candidate" \
+            suffix="${candidate##*/}" suffix="${suffix#"ref.$metadata."}"
+            [[ "$suffix" =~ $pattern && -f "$candidate" && -O "$candidate" && ! -L "$candidate" && ! -s "$candidate" \
                 && ! "$file" -nt "$candidate" && ! "$candidate" -nt "$file" ]] || continue
+            [[ "$metadata" != *.link.* || "$file" -ef "$candidate.target" ]] || continue
             reference="$candidate"
             break
         done
@@ -40,6 +48,13 @@ _dotfiles_env_store() (
             continue
         fi
         reference="$cache/ref.$metadata.${stage##*/}.$i"
+        if [[ "$metadata" == *.link.* ]]; then
+            target="${_dotfiles_env_targets[slot]}"
+            identity=$(stat -L -c '%d.%i' -- "$target" 2>/dev/null) || return 0
+            [[ "$identity" == "${metadata#*.link.}" ]] || return 0
+            ln -s -- "$target" "$stage/target" 2>/dev/null || return 0
+            mv -T -- "$stage/target" "$reference.target" 2>/dev/null || return 0
+        fi
         : > "$stage/reference" || return 0
         # Use the captured date, never touch -r on the possibly changed input.
         LC_ALL=C TZ=UTC touch -d "$date" -- "$stage/reference" 2>/dev/null || return 0
@@ -50,4 +65,5 @@ _dotfiles_env_store() (
     { printf '%s' "$_dotfiles_env_input_names"; printf '%s|' "${references[@]}"; } > "$stage/index" || return 0
     mv -fT -- "$stage/index" "$cache/current" 2>/dev/null || return 0
     return 0
-)
+    )
+}

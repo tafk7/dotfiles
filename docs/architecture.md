@@ -64,14 +64,21 @@ The fingerprint contains the checkout path and Git revision plus each readable
 machine environment input's path and mtime (including subsecond precision).
 It contains no input values. Git refs are read with shell builtins, including
 packed refs and worktrees. Copies without Git metadata include the layer files
-instead. Bash and Zsh use the same metadata format. An edit preserving the
-exact nanosecond mtime is not detected until `reload` or a fresh process tree,
-even if its size changes. Ordinary writes change the mtime.
+instead. Bash and Zsh use the same metadata format. Writes within a filesystem
+clock tick can share an exact mtime, so recent inputs remain racy as described
+below. Once an input has aged and its reference is published, an edit retaining
+that exact mtime is not detected until `reload` or a fresh process tree, even if
+its size changes. This includes tools preserving timestamps and filesystems
+whose clock resolution is coarser than the publication margin.
 
-The metadata cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v3/`.
+The metadata cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4/`.
 Its `current` index identifies the checkout, HOME, revision and
 ordered input names, then names one immutable empty reference per input. Each
 reference name records the timestamp; its mtime is the captured input mtime.
+For a symlinked input, or a fragment reached through a symlinked environment
+directory, the name also records the target's device and inode. A companion
+cache symlink points to the captured resolved target. Matching uses builtin
+`-ef` to detect a retarget even when the two files have identical mtimes.
 The cache contains no input values and is never sourced as shell code.
 
 Cache states and transitions:
@@ -84,21 +91,38 @@ Cache states and transitions:
 - **Fresh tree:** matching references still need no writes or external commands;
   the environment composes because there is no matching inherited fingerprint.
 - **Stale, missing or corrupt index:** collect nanosecond timestamps with
-  one batched `stat`, compose, then publish a replacement index. Unchanged
+  one batched `stat`. If the resulting fingerprint matches the inherited one,
+  composition still skips, even with an unwritable cache. Otherwise compose,
+  then publish a replacement index. Unchanged
   references are reused. Missing/changed references are created in a private
   staging directory, assigned the **captured** timestamp, and atomically moved
   to immutable names. The complete index is published by one atomic rename.
   Wrong identities or versions, incomplete/extra records, foreign reference
   paths, a symlinked or foreign-owned index, and malformed names cause a miss,
-  never a skip. Reference names are validated together, once per snapshot.
+  never an unchecked skip. Reference names are validated together, once per snapshot.
+- **Racy input:** if an input's integer mtime is within one second of capture
+  time in either direction, do not publish an index. This covers a full
+  one-second filesystem tick (the conservative integer comparison can defer
+  publication for almost two seconds). New shells compose until the input
+  ages. Their fingerprint includes a racy marker, so the first aged shell also
+  refreshes, even if its parent read partial content during the save.
 
 Readers hold one opened index while writers publish complete snapshots. An edit
 after capture leaves an old reference, so the next shell detects it; copying the
 live input's timestamp instead would hide that race. Concurrent writers may
 publish different snapshots, but each reader validates against live inputs.
-A lost publication race costs a refresh. Missing references or cache write
-failures also cost a refresh. Old immutable references are retained to avoid
-invalidating readers; deleting the cache is safe and forces reconstruction.
+A lost publication race costs a metadata check. Missing references or cache
+write failures fall back to `stat`; equal inherited fingerprints still skip
+composition. A symlink target is resolved before composition and its captured
+device/inode is checked before publishing its companion cache link, so a
+retarget during capture cannot label a different target with the old identity.
+Companion links and references are moved before the complete index is published.
+Old immutable references are retained to avoid invalidating readers; concurrent
+writers can each leave references for the same change. Deleting the cache is
+safe and forces reconstruction. The fast path trusts reference files and their
+companion links; someone able to replace them in the user's cache can hide later
+edits, for example by replacing a reference with a link to its input. Keep the
+cache private, as with the machine input files themselves.
 Metadata checks are snapshots, so an edit after a shell's last check reaches the
 next shell. The index uses length-prefixed input names and delimited reference
 names, so input names may contain spaces, newlines or delimiters. It is read to
@@ -116,10 +140,18 @@ a long-lived parent. The layer exports `_DOTFILES_BASE_PATH` (PATH before its fi
 run) and `_DOTFILES_ENV_PATH` (its composed PATH). Refreshes rebuild from the base,
 then preserve inherited additions absent from the previous output at their prior
 positions. A harness-prepended directory therefore stays first, while repeated
-refreshes do not stack the layer's entries. Removed fragments' other variables
-persist until a fresh process tree; the layer does not track or unset their names.
+refreshes do not stack the layer's entries. A refresh restores directories a
+harness removed from the recorded base or layer output. Removing an export
+line or a fragment does not unset its non-PATH variables in an already-loaded
+parent or its children, including secret-looking variables. They persist until
+a fresh process tree; the layer does not track or unset their names. Write
+machine inputs idempotently: every refresh applies them to inherited non-PATH
+values, so blindly prepending to another variable can stack entries.
 Parents from older versions have no recorded base: their first refresh adopts
 their inherited PATH as the base, so retiring old PATH entries may need a fresh tree.
+tmux panes also adopt the server's composed PATH as their base because tmux
+clears the PATH markers. A removed fragment's PATH entry can remain in new
+panes until `dotfiles refresh` updates the server environment.
 
 Inside an already-active direnv scope, a fingerprint miss defers composition.
 Rebuilding there would overwrite project exports and invalidate direnv's restore

@@ -8,7 +8,7 @@ fixture_init
 trap fixture_cleanup EXIT
 export PATH="$TEST_ROOT/bin:$TEST_SYSTEM_PATH"
 unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_ENV_LOADED _DOTFILES_BASE_PATH _DOTFILES_ENV_PATH
-export CACHE="$XDG_CACHE_HOME/dotfiles/env-v3" CACHE_CALLS="$TEST_ROOT/calls"
+export CACHE="$XDG_CACHE_HOME/dotfiles/env-v4" CACHE_CALLS="$TEST_ROOT/calls"
 export CACHE_PROBE="$TEST_ROOT/probe.sh"
 cat > "$CACHE_PROBE" <<'EOF'
 source "$DOTFILES_DIR/shell/env.sh"
@@ -36,14 +36,18 @@ check_both() { local shell; for shell in bash zsh; do probe "$shell" "$1" || fai
 for shell in bash zsh; do
     /bin/rm -rf "$CACHE"
     printf 'export CACHE_VALUE=original\n' > "$HOME/.shell.env"
+    # These cases exercise aged references; recent saves have separate tests.
+    /usr/bin/touch -d '2001-01-04 UTC' "$HOME/.shell.env"
     probe "$shell" original || fail "$shell initial cache population"
     [[ -f "$CACHE/current" ]] || fail "$shell did not create a persistent index"
     : > "$CACHE_CALLS"
     check_both original 'fresh trees reuse references'
     [[ ! -s "$CACHE_CALLS" ]] || fail "matching cache ran an external command: $(cat "$CACHE_CALLS")"
 
-    # Same inherited fingerprint, damaged index: the layer must run again.
+    # A damaged index must be checked with stat, then repaired. Equal verified
+    # inputs still skip composition, including when the cache cannot be written.
     printf 'export CACHE_VALUE=original\nexport CACHE_LOADS=$(( ${CACHE_LOADS:-0} + 1 ))\n' > "$HOME/.shell.env"
+    /usr/bin/touch -d '2001-01-05 UTC' "$HOME/.shell.env"
     if [[ "$shell" == bash ]]; then args=(--noprofile --norc -c); else args=(-dfc); fi
     "$shell" "${args[@]}" '
         source "$DOTFILES_DIR/shell/env.sh"
@@ -52,9 +56,9 @@ for shell in bash zsh; do
         [[ "$CACHE_LOADS" == 1 ]] || exit 31
         printf broken > "$CACHE/current"
         source "$DOTFILES_DIR/shell/env.sh"
-        [[ "$CACHE_LOADS" == 2 ]] || exit 32
+        [[ "$CACHE_LOADS" == 1 ]] || exit 32
         source "$DOTFILES_DIR/shell/env.sh"
-        [[ "$CACHE_LOADS" == 2 ]] || exit 33
+        [[ "$CACHE_LOADS" == 1 ]] || exit 33
     ' || fail "$shell corrupt index under a matching parent"
 
     # Deliberately preserving the exact mtime is the freshness limit. An old
@@ -87,6 +91,7 @@ for shell in bash zsh; do
     cp -p "$TEST_ROOT/older" "$HOME/.shell.env"
     check_both older 'cp -p replacement with an older mtime'
     printf 'export CACHE_VALUE=older\n# \303\245\n' > "$HOME/.shell.env"
+    /usr/bin/touch -d '2001-01-03 UTC' "$HOME/.shell.env"
     check_both older 'byte length under a multibyte locale'
     : > "$CACHE_CALLS"
     check_both older 'multibyte cache reuse'
@@ -97,7 +102,7 @@ for shell in bash zsh; do
         case "$damage" in
             corrupt) printf 'partial' > "$CACHE/current" ;;
             foreign) printf 'foreign\0' > "$CACHE/current" ;;
-            version) sed -i 's/^v3|/v2|/' "$CACHE/current" ;;
+            version) sed -i 's/^v4|/v3|/' "$CACHE/current" ;;
             outside)
                 python3 - "$CACHE/current" "$TEST_ROOT/saved" <<'PY'
 import pathlib, re, sys
@@ -174,6 +179,7 @@ for shell in bash zsh; do
     mkdir -p "$TEST_ROOT/pause"
     rm -f "$TEST_ROOT/pause/captured" "$TEST_ROOT/pause/release"
     printf 'export CACHE_VALUE=race-one\n' > "$HOME/.shell.env"
+    /usr/bin/touch -d '2001-01-04 UTC' "$HOME/.shell.env"
     CACHE_PAUSE="$TEST_ROOT/pause" probe "$shell" race-two > "$TEST_ROOT/race.log" 2>&1 &
     pid=$!
     for n in {1..500}; do
@@ -197,6 +203,7 @@ done
 mkdir -p "$HOME/.shell.env.d"
 odd_name="$HOME/.shell.env.d/10-odd|"$'\n'"name.sh"
 printf '# an input with delimiters in its filename\n' > "$odd_name"
+/usr/bin/touch -d '2001-01-04 UTC' "$odd_name"
 check_both race-two 'delimited input names'
 : > "$CACHE_CALLS"
 check_both race-two 'delimited input name cache reuse'
@@ -215,8 +222,11 @@ if command -v strace >/dev/null 2>&1; then
         if [[ "$shell" == bash ]]; then args=(--noprofile --norc -c); else args=(-dfc); fi
         strace -f -e trace=process -o "$TEST_ROOT/trace" "$shell" "${args[@]}" \
             'source "$DOTFILES_DIR/shell/env.sh"; source "$DOTFILES_DIR/shell/env.sh"' || fail "$shell matching trace"
-        [[ "$(rg -c 'execve\(' "$TEST_ROOT/trace")" == 1 ]] || fail "$shell matching path execs"
-        if rg -q '\b(clone|clone3|fork|vfork)\(' "$TEST_ROOT/trace"; then fail "$shell matching path forks"; fi
+        [[ "$(grep -c 'execve(' "$TEST_ROOT/trace")" == 1 ]] || fail "$shell matching path execs"
+        if grep -qE '(clone|clone3|fork|vfork)\(' "$TEST_ROOT/trace"; then fail "$shell matching path forks"; fi
     done
+else
+    printf 'SKIP: matching-path exec/fork trace (strace unavailable)\n'
 fi
+python3 "$ROOT/tests/env-cache-review.py"
 printf 'env-cache: ok\n'

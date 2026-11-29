@@ -36,17 +36,21 @@ fi
 EOF
 for parent in bash zsh; do
     printf 'export FRESHNESS_VALUE=old\nexport ENV_LOADS=$(( ${ENV_LOADS:-0} + 1 ))\n' > "$HOME/.shell.env"
+    touch -d '2001-01-02 UTC' "$HOME/.shell.env"
     rm -f "$HOME/.shell.env.d/10-new.sh"
     "$parent" -c '
         source "$HOME/.profile"
         export EXPECTED_LOADS=1 EXPECTED_VALUE=old
         for child in bash zsh; do "$child" -lc '\''source "$FRESHNESS_CHILD"'\'' || exit; done
-        # Ordinary writes change the mtime, including within the same second.
+        # Distinct aged mtimes isolate this steady-cache skip/refresh test.
+        # Recent same-tick saves are covered in env-cache-review.py.
         printf "export FRESHNESS_VALUE=new-value\nexport ENV_LOADS=\$(( \${ENV_LOADS:-0} + 1 ))\n" > "$HOME/.shell.env"
+        touch -d "2001-01-03 UTC" "$HOME/.shell.env"
         export EXPECTED_LOADS=2 EXPECTED_VALUE=new-value
         for child in bash zsh; do "$child" -lc '\''source "$FRESHNESS_CHILD"'\'' || exit; done
         [[ "$FRESHNESS_VALUE" == old && "$ENV_LOADS" == 1 ]] || exit 25
         printf "export PATH=\"\$HOME/fragment-bin:\$PATH\"\nexport FRESHNESS_VALUE=fragment\n" > "$HOME/.shell.env.d/10-new.sh"
+        touch -d "2001-01-04 UTC" "$HOME/.shell.env.d/10-new.sh"
         export EXPECTED_VALUE=fragment EXPECTED_HARNESS=1
         export PATH="$HOME/harness bin:$PATH"
         for child in bash zsh; do "$child" -lc '\''source "$FRESHNESS_CHILD"'\'' || exit; done

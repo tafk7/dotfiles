@@ -22,11 +22,11 @@ printf 'export PATH="$HOME/fragment-bin${PATH:+:$PATH}"\n' > "$HOME/.shell.env.d
 
 # Cold startup may populate only the metadata cache. Precreate its parents so
 # their directory mtimes cannot mask a write elsewhere in HOME/XDG.
-mkdir -p "$XDG_CACHE_HOME/dotfiles/env-v3"
+mkdir -p "$XDG_CACHE_HOME/dotfiles/env-v4"
 layer_snapshot() {
     {
-        find "$TEST_ROOT" -path "$XDG_CACHE_HOME/dotfiles/env-v3" -prune -o -printf '%P\t%y\t%m\t%s\t%T@\n'
-        find "$TEST_ROOT" -path "$XDG_CACHE_HOME/dotfiles/env-v3" -prune -o -type f -exec sha256sum {} +
+        find "$TEST_ROOT" -path "$XDG_CACHE_HOME/dotfiles/env-v4" -prune -o -printf '%P\t%y\t%m\t%s\t%T@\n'
+        find "$TEST_ROOT" -path "$XDG_CACHE_HOME/dotfiles/env-v4" -prune -o -type f -exec sha256sum {} +
     } | LC_ALL=C sort | sha256sum | awk '{print $1}'
 }
 state_before="$(layer_snapshot)"

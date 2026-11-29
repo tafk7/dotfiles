@@ -54,6 +54,11 @@ ln -s missing "$HOME/.shell.env.d/50-broken.sh"
 mkfifo "$HOME/.shell.env.d/60-pipe.sh"
 printf 'export ENV_LINKED=present\n' > "$TEST_ROOT/linked-env"
 ln -s "$TEST_ROOT/linked-env" "$HOME/.shell.env.d/70-linked.sh"
+# This suite checks steady-cache inheritance; recent same-tick saves have
+# separate coverage in env-cache-review.py.
+for input in "$HOME/.shell.env" "$HOME"/.shell.env.d/*.sh; do
+    [[ ! -f "$input" ]] || touch -d '2001-01-02 UTC' "$input"
+done
 # Root can read mode 000; CI and normal development run as a non-root user.
 if [[ -r "$HOME/.shell.env.d/30-unreadable.sh" ]]; then
     printf 'env-fragments: unreadable-file case skipped (privileged reader)\n'

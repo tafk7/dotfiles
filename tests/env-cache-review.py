@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Freshness at cache/mtime/option boundaries in both supported shells."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Freshness(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home"
+        self.cache = self.root / "cache"
+        self.home.mkdir()
+        self.cache.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), XDG_CACHE_HOME=str(self.cache),
+                        DOTFILES_DIR=str(ROOT), PATH="/usr/local/bin:/usr/bin:/bin")
+        for name in list(self.env):
+            if name.startswith("_DOTFILES_") or name in ("DIRENV_DIFF", "DIRENV_WATCHES", "BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS"):
+                self.env.pop(name)
+
+    def tearDown(self):
+        self.cache.chmod(0o755)
+        self.temp.cleanup()
+
+    def write(self, path, text, stamp=None):
+        path.write_text(text)
+        stamp = time.time_ns() - 10_000_000_000 if stamp is None else stamp
+        os.utime(path, ns=(stamp, stamp))
+
+    def shell(self, shell, env=None, before="", after=":"):
+        if not shutil.which(shell):
+            self.skipTest(shell + " unavailable")
+        arguments = [shell, "--noprofile", "--norc"] if shell == "bash" else [shell, "-f"]
+        result = subprocess.run(arguments + ["-c", (before or ":") + '; source "$DOTFILES_DIR/shell/env.sh"; ' + after + '; command env -0'],
+                                env=env or self.env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stderr, b"")
+        return dict(item.decode().split("=", 1) for item in result.stdout.split(b"\0") if item)
+
+    def test_readonly_cache_nested_matching_inputs(self):
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                self.write(self.home / ".shell.env", 'export MY_LIBPATH="$HOME/lib${MY_LIBPATH:+:$MY_LIBPATH}"\n')
+                self.cache.chmod(0o555)
+                env = self.env
+                for _ in range(6):
+                    env = self.shell(shell, env)
+                self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
+
+    def test_recent_same_mtime_save_is_not_cached(self):
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                stamp = time.time_ns()
+                path = self.home / ".shell.env"
+                self.write(path, "export SAVE_VALUE=partial\n", stamp)
+                parent = self.shell(shell)
+                self.write(path, "export SAVE_VALUE=complete\n", stamp)
+                self.assertEqual(self.shell(shell, parent)["SAVE_VALUE"], "complete")
+                # Once the racy input ages, an old partial parent still refreshes.
+                time.sleep(2.1)
+                self.assertEqual(self.shell(shell, parent)["SAVE_VALUE"], "complete")
+
+    def test_same_mtime_symlink_file_and_directory_retargets(self):
+        for shell in ("bash", "zsh"):
+            for directory in (False, True):
+                with self.subTest(shell=shell, directory=directory):
+                    stamp = time.time_ns() - 10_000_000_000
+                    a, b = self.root / "a", self.root / "b"
+                    if directory:
+                        a.mkdir(exist_ok=True); b.mkdir(exist_ok=True)
+                        self.write(a / "10-input.sh", "export SWITCH_VALUE=a\n", stamp)
+                        self.write(b / "10-input.sh", "export SWITCH_VALUE=b\n", stamp)
+                        link = self.home / ".shell.env.d"
+                    else:
+                        self.write(a, "export SWITCH_VALUE=a\n", stamp)
+                        self.write(b, "export SWITCH_VALUE=b\n", stamp)
+                        link = self.home / ".shell.env"
+                    link.symlink_to(a)
+                    try:
+                        parent = self.shell(shell)
+                        link.unlink(); link.symlink_to(b)
+                        self.assertEqual(self.shell(shell, parent)["SWITCH_VALUE"], "b")
+                    finally:
+                        link.unlink()
+                        if directory:
+                            shutil.rmtree(a); shutil.rmtree(b)
+                        else:
+                            a.unlink(); b.unlink()
+
+    def test_shell_options_and_harness_prepend(self):
+        cases = [("bash", "shopt -s failglob; export BASHOPTS"), ("bash", "shopt -s nullglob; export BASHOPTS"),
+                 ("zsh", "setopt ksh_arrays"), ("zsh", "emulate sh"),
+                 ("zsh", "emulate ksh"), ("zsh", "setopt warn_create_global")]
+        for shell, options in cases:
+            with self.subTest(shell=shell, options=options):
+                self.write(self.home / ".shell.env", "export OPTION_VALUE=one\n")
+                if shell == "bash":
+                    check = 'shopt -q ' + ("failglob" if "failglob" in options else "nullglob") + ' || exit 81'
+                else:
+                    check = '[[ -o ' + ("warn_create_global" if "warn_create_global" in options else "ksh_arrays") + ' ]] || exit 81'
+                parent = self.shell(shell, before=options, after=check)
+                parent["PATH"] = str(self.home / "harness") + ":" + parent["PATH"]
+                self.write(self.home / ".shell.env", "export OPTION_VALUE=two\n", time.time_ns() - 20_000_000_000)
+                child = self.shell(shell, parent, options, check)
+                self.assertEqual(child["OPTION_VALUE"], "two")
+                self.assertTrue(child["PATH"].startswith(str(self.home / "harness") + ":"))
+                self.assertEqual(self.shell(shell, child, options, check)["PATH"], child["PATH"])
+
+    def test_plain_inputs_do_not_reuse_linked_references(self):
+        stamp = time.time_ns() - 10_000_000_000
+        self.write(self.home / ".shell.env", "export LOAD_COUNT=$(( ${LOAD_COUNT:-0} + 1 ))\n", stamp)
+        directory = self.home / ".shell.env.d"
+        directory.mkdir()
+        self.write(directory / "10-plain.sh", "export PLAIN_VALUE=plain\n", stamp)
+        target = self.root / "linked.sh"
+        self.write(target, "export LINKED_VALUE=linked\n", stamp)
+        (directory / "20-linked.sh").symlink_to(target)
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                parent = self.shell(shell)
+                for child_shell in ("bash", "zsh"):
+                    child = self.shell(child_shell, parent, before='source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 1 ]] || exit 82')
+                    self.assertEqual(child["LOAD_COUNT"], "1")
+                    self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], parent["_DOTFILES_ENV_FINGERPRINT"])
+
+
+if __name__ == "__main__":
+    unittest.main()
