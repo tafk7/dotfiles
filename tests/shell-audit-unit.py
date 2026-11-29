@@ -122,6 +122,25 @@ export ACTUAL_KEY=hidden
             self.assertIn("00-loop.sh", stream.getvalue())
             self.assertIn("AFTER_KEY\t", stream.getvalue())
 
+    def test_fragment_directory_link_to_checkout_root_is_flagged(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root) / "home"
+            checkout = Path(root) / "checkout"
+            home.mkdir()
+            (checkout / ".git").mkdir(parents=True)
+            (checkout / "10-input.sh").write_text("export EXAMPLE_SETTING=value\n")
+            (home / ".shell.env.d").symlink_to(checkout)
+            stream = io.StringIO()
+            original_exists = Path.exists
+
+            def exists(path):
+                # Keep unrelated checkouts above the temporary root out of this test.
+                return path == checkout / ".git" if path.name == ".git" else original_exists(path)
+
+            with contextlib.redirect_stdout(stream), patch.dict(os.environ, {}, clear=True), patch.object(Path, "exists", exists):
+                shell_audit.audit_inputs(home)
+            self.assertIn("symlink into a Git checkout", stream.getvalue())
+
     def test_denied_process_reads_have_one_summary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

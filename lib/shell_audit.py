@@ -55,7 +55,7 @@ def source_names(text: str, home: Path) -> set[Path]:
 def in_checkout(path: Path) -> bool:
     try:
         target = path.resolve()
-        return any((parent / ".git").exists() for parent in (target.parent, *target.parents))
+        return any((parent / ".git").exists() for parent in (target, *target.parents))
     except (OSError, RuntimeError):
         return False
 
