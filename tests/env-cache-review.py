@@ -54,6 +54,18 @@ class Freshness(unittest.TestCase):
                     env = self.shell(shell, env)
                 self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
 
+    def test_warm_zsh_cache_under_posix_strings(self):
+        self.write(self.home / ".shell.env", "export LOAD_COUNT=$(( ${LOAD_COUNT:-0} + 1 ))\n")
+        parent = self.shell("zsh")
+        for options in ("emulate sh", "emulate ksh", "setopt posix_strings",
+                        "emulate sh; setopt no_unset"):
+            with self.subTest(options=options):
+                before = options + '; source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 1 ]] || exit 82; [[ -o posix_strings ]] || exit 83'
+                child = self.shell("zsh", parent, before=before,
+                                   after='[[ -o posix_strings ]] || exit 84')
+                self.assertEqual(child["LOAD_COUNT"], "1")
+                self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], parent["_DOTFILES_ENV_FINGERPRINT"])
+
     def test_index_prefix_is_literal_byte_data(self):
         home = self.root / ("home-\u00e5-[*?]" + "-long" * 20)
         home.mkdir()

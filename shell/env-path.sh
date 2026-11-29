@@ -2,7 +2,7 @@
 # Rebuild from the original PATH and preserve directories added by a harness
 # after the previous layer ran. This helper is removed after startup.
 _dotfiles_env_finish_path() {
-    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_posix_strings
     local entry output="" seen=":" anchor="" i index had_noglob=0
     local IFS=: inherited_path="${_dotfiles_env_inherited_path:-}" previous_path="${_dotfiles_env_previous_path:-}"
     local -a layer=() inherited=() anchors=() additions=()

@@ -3,7 +3,7 @@
 # writer publishes immutable references and an atomic index after composition.
 # shellcheck disable=SC2154  # arrays populated by env-fingerprint.sh
 _dotfiles_env_capture() {
-    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob no_posix_strings
     local directory_link="$1" valid=1 count=0 captured seconds nano line rest date identity slot file target
     local LC_ALL=C
     _dotfiles_env_metadata=() _dotfiles_env_dates=() _dotfiles_env_targets=()
@@ -49,7 +49,7 @@ _dotfiles_env_capture() {
 
 # The audit never calls the writer.
 _dotfiles_env_store() {
-    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob no_posix_strings
     [[ -n "$_dotfiles_env_current" && "$_dotfiles_env_racy" == 0 ]] || return 0
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4" ancestor
     ancestor="$cache"

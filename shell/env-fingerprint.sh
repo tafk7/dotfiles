@@ -3,7 +3,7 @@
 # only builtins; misses collect metadata for the separate cache writer.
 # Input values never enter the fingerprint or the cache.
 _dotfiles_env_fingerprint() {
-    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob
+    [[ -z "${ZSH_VERSION:-}" ]] || setopt local_options no_ksh_arrays no_warn_create_global no_nomatch no_null_glob no_posix_strings
     local gitdir="${DOTFILES_DIR:-}/.git" common head="" revision="" ref line file
     local LC_ALL=C failglob=0 nullglob=0 directory_link=0 identity target
     local -a inputs=() fragments=()
