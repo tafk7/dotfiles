@@ -71,8 +71,8 @@ _DOTFILES_ENV_LOADED=1 _DOTFILES_ENV_FINGERPRINT='' bash -lc \
     '[[ "$ENV_LOADS" == 1 && -n "$_DOTFILES_ENV_FINGERPRINT" ]]' \
     || fail 'migration from the old exported guard'
 
-# The shared metadata helper handles Git refs without spawning Git, batches
-# stats, follows targets, and notices same-size edits (mtime alone changes).
+# Read-only discovery handles Git refs without spawning Git; a cache miss
+# batches metadata, follows targets, and notices same-size mtime changes.
 mkdir -p "$TEST_ROOT/repo/.git/refs/heads"
 printf 'ref: refs/heads/main\n' > "$TEST_ROOT/repo/.git/HEAD"
 printf '%040d\n' 1 > "$TEST_ROOT/repo/.git/refs/heads/main"

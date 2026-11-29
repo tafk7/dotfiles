@@ -17,8 +17,8 @@ source "$DOTFILES_DIR/shell/env-fingerprint.sh"
 _dotfiles_env_fingerprint
 unset -f _dotfiles_env_fingerprint
 unset _DOTFILES_ENV_LOADED
-if [[ -n "$_dotfiles_env_current" && "${_DOTFILES_ENV_FINGERPRINT:-}" == "$_dotfiles_env_current" ]]; then
-    unset _dotfiles_env_current
+if [[ "$_dotfiles_env_cache_hit" == 1 && -n "$_dotfiles_env_current" && "${_DOTFILES_ENV_FINGERPRINT:-}" == "$_dotfiles_env_current" ]]; then
+    unset _dotfiles_env_current _dotfiles_env_cache_hit
     return 0
 fi
 
@@ -27,7 +27,8 @@ fi
 # Defer until env-runtime.sh unloads that scope; do not unwind its diff here.
 if [[ -n "${DIRENV_DIFF:-}${DIRENV_WATCHES:-}" ]]; then
     _dotfiles_env_deferred=1
-    unset _dotfiles_env_current
+    unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_input_names \
+        _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates
     return 0
 fi
 
@@ -205,5 +206,11 @@ unset _dotfiles_env_fragment _dotfiles_env_fragments _dotfiles_env_nomatch
 source "$DOTFILES_DIR/shell/env-path.sh"
 _dotfiles_env_finish_path
 unset -f _dotfiles_env_finish_path
+if [[ "$_dotfiles_env_cache_hit" == 0 ]]; then
+    source "$DOTFILES_DIR/shell/env-cache.sh"
+    _dotfiles_env_store
+    unset -f _dotfiles_env_store
+fi
 export _DOTFILES_ENV_FINGERPRINT="$_dotfiles_env_current"
-unset _dotfiles_env_current _dotfiles_env_inherited_path _dotfiles_env_previous_path
+unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_inherited_path _dotfiles_env_previous_path \
+    _dotfiles_env_input_names _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates
