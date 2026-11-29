@@ -24,7 +24,7 @@ interactive Bash follows `.bashrc -> .profile`. A startup-reading
 non-interactive Bash stops after Layer 0; plain `bash -c` and Bash shebangs do
 not read these files.
 
-Interactive initialization consumes a shell-local marker from the profile,
+Interactive initialization consumes a process-bound marker from the profile,
 so each startup checks environment freshness once. The marker is never exported
 and is removed before loading interactive tools. Children still check their
 inputs; `reload` and `reload --soft` check again. Directly sourcing

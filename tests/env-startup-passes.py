@@ -49,6 +49,30 @@ class StartupPasses(unittest.TestCase):
             with self.subTest(shell=shell):
                 self.run_shell(shell, "interactive", '[[ -z "${_dotfiles_env_startup_checked+x}" ]] || exit 90')
 
+    def test_allexport_handoff_cannot_skip_direct_init_in_child(self):
+        home = self.fixture.root / "home"
+        path = home / ".shell.env"
+        path.write_text("set -a\nexport HANDOFF_VALUE=ready\n")
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+        # Let the profile run interactively without the usual init handoff.
+        (home / ".bash_profile").unlink()
+        (home / ".zshrc").unlink()
+        children = {
+            "bash": "bash --noprofile --norc -ic 'SHELL_NAME=bash; source \"$DOTFILES_DIR/shell/init.sh\"; unset HISTFILE'",
+            "zsh": "zsh -dfic 'SHELL_NAME=zsh; source \"$DOTFILES_DIR/shell/init.sh\"; unset HISTFILE'",
+        }
+        for shell, child in children.items():
+            cases = (
+                ("child", child, 2),
+                # A foreign/legacy export must not defeat the PID guard either.
+                ("inherited", "export _dotfiles_env_startup_checked; " + child, 2),
+                ("state", '[[ -o allexport ]] || exit 96; if command env | /usr/bin/grep -q "^_dotfiles_env_startup_checked="; then exit 97; fi; [[ "$_dotfiles_env_startup_checked" == "$$" ]] || exit 98', 1),
+            )
+            for case, body, count in cases:
+                with self.subTest(shell=shell, case=case):
+                    self.run_shell(shell, "interactive", body, env=self.fixture.env,
+                                   count=count, login=shell == "bash")
+
     def test_interactive_login_and_interactive_child_check_once(self):
         for shell in ("bash", "zsh"):
             with self.subTest(shell=shell):

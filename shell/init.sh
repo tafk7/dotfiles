@@ -8,8 +8,8 @@ if [[ -z "${DOTFILES_DIR:-}" ]]; then
 fi
 
 # The profile already checked freshness in this interactive startup. Consume
-# its shell-local handoff; direct sourcing and later reloads still check.
-if [[ "${_dotfiles_env_startup_checked:-}" != 1 ]]; then
+# its process-bound handoff; direct sourcing and later reloads still check.
+if [[ "${_dotfiles_env_startup_checked:-}" != "$$" ]]; then
     source "$DOTFILES_DIR/shell/env.sh"
 fi
 unset _dotfiles_env_startup_checked
