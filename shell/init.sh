@@ -7,7 +7,12 @@ if [[ -z "${DOTFILES_DIR:-}" ]]; then
     return 0
 fi
 
-source "$DOTFILES_DIR/shell/env.sh"
+# The profile already checked freshness in this interactive startup. Consume
+# its process-bound handoff; direct sourcing and later reloads still check.
+if [[ "${_dotfiles_env_startup_checked:-}" != "$$" ]]; then
+    source "$DOTFILES_DIR/shell/env.sh"
+fi
+unset _dotfiles_env_startup_checked
 
 # Always-fresh Layer 0 exports; intentionally unguarded so `reload` refreshes
 # project activation. After env.sh, so an allowed .envrc wins.

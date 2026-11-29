@@ -135,15 +135,21 @@ These untracked files keep machine-specific settings out of the repo:
   for `EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`, `PAGER`, and `LESS`;
   an allowed `.envrc` overrides it in turn. Keep it to plain `export`
   lines: it runs in startup-critical, non-interactive shells.
+  Keep assignments idempotent: refreshes reapply them to inherited non-PATH
+  values. Blindly prepending to another variable can stack entries.
 - `~/.shell.env.d/*.sh`: optional environment fragments, sourced in filename
   order after `~/.shell.env` in Bash and Zsh. Only readable regular files
   (or symlinks to them) are sourced; missing or empty directories are fine.
   These share the environment-only contract: exports and PATH, with no
-  functions, aliases, output or prompts. The exported Layer 0 guard makes
-  them run once per shell tree, including agents' `bash -lc`, `zsh -c` and
+  functions, aliases, output or prompts. The exported fingerprint lets
+  unchanged inputs run once, while edits, additions and removals reach new
+  shells under long-lived parents, including agents' `bash -lc`, `zsh -c` and
   SSH command shells. Both `reload` and `reload --soft` reread the main file
   and fragments. An allowed `.envrc` still wins over these machine settings.
-  With Bash `failglob` or Zsh `csh_null_glob` enabled, `reload --soft` can emit
+  Bash `failglob` and `nullglob` are saved and restored around environment
+  discovery. With Bash `set -f` or Zsh `no_glob` in the caller, environment
+  fragments do not load; this is a pre-existing limit. With Zsh `csh_null_glob`
+  enabled, `reload --soft` can emit
   a "no match" diagnostic when there are no matching fragments; the remaining
   startup continues. The default glob options are quiet.
 - `~/.shell.local`: sourced near the end of interactive startup in both shells.
@@ -165,6 +171,7 @@ These untracked files keep machine-specific settings out of the repo:
 export PROJECTS_DIRS="$HOME/work/acme:$HOME/projects"
 
 # ~/.shell.env.d/10-path.sh (create the directory and file locally)
+# owner: example-tool
 export PATH="$HOME/example/bin${PATH:+:$PATH}"
 
 # ~/.shell.local
@@ -174,16 +181,65 @@ export CODEX_DEFAULT_PROFILE=work     # an explicit -p/--profile still wins
 Prepend PATH as in the example: startup's PATH cleanup keeps the first
 occurrence, so the directory wins even if it was already inherited later on
 PATH. Reload rereads the fragment and removes duplicates; nested shells inherit
-the exported PATH and skip recomposition. Reload preserves inherited exports
-and PATH entries, so deleting a fragment does not undo its previous settings;
-remove those values from the environment or start a session with a fresh
-environment to retire them. `dotfiles verify` checks the resulting agent shell
-for functions, aliases, `BASH_ENV` and duplicate PATH entries. The optional
-directory is machine-owned and has no separate status or verification entry.
+the exported PATH and skip recomposition when the inputs match. On a refresh,
+PATH is rebuilt from its recorded base, preserving additions made afterwards by
+a harness at their previous positions. A refresh restores PATH directories
+a harness removed from the base or layer output. A removed fragment's PATH
+contribution goes away unless it was already in the recorded base. New tmux
+panes take the server's composed PATH as base, so removed fragment entries can
+remain there until `dotfiles refresh` updates the server environment. Removing
+an export line or a fragment leaves its other variables in the loaded parent
+and its children until a fresh process tree, including removed secret exports.
+When migrating from the old once-per-tree guard, the inherited PATH becomes the
+first recorded base; use a fresh tree to retire entries it already contained.
+
+Startup checks a metadata-only cache under
+`${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4/`. Matching shells use builtins
+and do not rewrite it; changed inputs rebuild its index and immutable timestamp
+references. A corrupt or deleted cache rebuilds automatically. It stores no
+fragment values. Files copied with preserved older or newer mtimes still refresh.
+Symlink retargets are also checked by target identity. Recent saves remain
+uncached for a one-second capture margin because writes within a clock tick
+can share an exact mtime. Once an input has aged and its reference is published,
+an edit retaining that exact mtime is not detected until `reload` or a fresh
+process tree, even if its size changes. Keep the cache private: replacing its
+references or companion links can hide edits. Concurrent writers can each
+leave references for the same change; deleting the cache safely rebuilds it.
+An unwritable cache uses `stat` but still skips equal inherited inputs. See the
+[cache design and races](architecture.md#runtime-layers) for details.
+
+A shell loaded inside that recent-save window retains its racy fingerprint
+until it is reloaded. Each direct child rereads the inputs; grandchildren can
+skip after their parent has the aged fingerprint. Start a new shell or reload
+after the input has aged past the margin (up to almost two seconds) to clear it.
+`dotfiles verify` lists these stale running shells. Inputs must be idempotent.
+
+An already-active direnv project defers machine-layer refreshes so project
+overrides and direnv's restore base stay correct. A shell starting outside the
+scope unloads direnv and refreshes the machine inputs. `reload --soft` also
+defers inside that scope. A hard reload removes interactive definitions but
+inherits exported variables and active direnv state; start a fresh environment
+to discard removed exports.
+
+Tools should install fragment **copies**, with a `# owner: NAME` header near the
+top, and use one entry point per file. For example, install
+`10-example-tool-path.sh` in `~/.shell.env.d/` and interactive conveniences in
+`~/.shell.local.d/10-example-tool.sh`. Do not also source them by name from the
+user files. The directories remain machine-owned; dotfiles does not install,
+rewrite or remove their contents.
+
+`dotfiles verify` checks the resulting agent shell for functions, aliases,
+`BASH_ENV` and duplicate PATH entries. Its **Shell inputs** section lists owners
+and flags links into checkouts, possible environment-only contract violations,
+literal double loads, and secret-looking names (`KEY`, `TOKEN`, `SECRET`,
+`PASSWORD`, case-insensitive) without showing values. It also names stale
+long-lived parents and reports refreshes deferred under active direnv. These
+are advisory findings; input text is inspected without executing it.
 
 The rule: what a program or agent needs goes in `~/.shell.env` or its
-fragments; what only a prompt needs goes in `~/.shell.local`. Secrets stay in
-`~/.shell.local` unless agents should have them. `~/.shell.local` and its fragments are interactive
+fragments; what only a prompt needs goes in `~/.shell.local`. Keep secrets in
+restricted files read by the client or its launcher, rather than exporting them
+to every shell. `~/.shell.local` and its fragments are interactive
 hooks; services, desktop applications, and plain non-interactive shells do not
 read them. Plain `bash -c` reads no startup files and inherits the environment
 its parent composed.

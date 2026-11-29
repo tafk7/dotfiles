@@ -16,7 +16,7 @@ class StartupBenchmarkTest(unittest.TestCase):
     def setUp(self):
         # The calling agent commonly has both guards set. A first-env fixture
         # must still initialize its own profile and project environment.
-        with patch.dict(os.environ, {"_DOTFILES_ENV_LOADED": "1", "_DOTFILES_BASE_ENV": "1", "BASH_ENV": "/missing-agent-profile"}):
+        with patch.dict(os.environ, {"_DOTFILES_ENV_FINGERPRINT": "stale", "_DOTFILES_ENV_LOADED": "1", "_DOTFILES_BASE_ENV": "1", "BASH_ENV": "/missing-agent-profile"}):
             self.fixture = benchmark.Fixture(ROOT)
         self.addCleanup(self.fixture.close)
 

@@ -7,7 +7,7 @@ TEST_REPO_ROOT="$ROOT"
 source "$ROOT/tests/lib/harness.sh"
 trap fixture_cleanup EXIT
 fixture_init
-unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED BASH_ENV
+unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED BASH_ENV
 export PATH="$TEST_SYSTEM_PATH"
 export ZDOTDIR="$HOME"
 for mapping in profile.sh:.profile bash.sh:.bashrc bash_profile:.bash_profile zshenv:.zshenv zprofile:.zprofile; do
@@ -54,6 +54,11 @@ ln -s missing "$HOME/.shell.env.d/50-broken.sh"
 mkfifo "$HOME/.shell.env.d/60-pipe.sh"
 printf 'export ENV_LINKED=present\n' > "$TEST_ROOT/linked-env"
 ln -s "$TEST_ROOT/linked-env" "$HOME/.shell.env.d/70-linked.sh"
+# This suite checks steady-cache inheritance; recent same-tick saves have
+# separate coverage in env-cache-review.py.
+for input in "$HOME/.shell.env" "$HOME"/.shell.env.d/*.sh; do
+    [[ ! -f "$input" ]] || touch -d '2001-01-02 UTC' "$input"
+done
 # Root can read mode 000; CI and normal development run as a non-root user.
 if [[ -r "$HOME/.shell.env.d/30-unreadable.sh" ]]; then
     printf 'env-fragments: unreadable-file case skipped (privileged reader)\n'
@@ -78,7 +83,7 @@ for kind in "${kinds[@]}"; do
             '\'' || exit 12
         done
         [[ "$(bash -c '\''printf "%s|%s" "$ENV_LOADS" "$PATH"'\'')" == "1|$inherited" ]] || exit 13
-        unset _DOTFILES_ENV_LOADED _PROFILE_LOADED
+        unset _DOTFILES_ENV_FINGERPRINT _PROFILE_LOADED
         source "$HOME/.profile"
         [[ "$ENV_LOADS" == 2 && "$PATH" == "$inherited" ]] || exit 14
     ' || fail "$kind guard and PATH hygiene (exit $?)"
@@ -89,7 +94,7 @@ done
 zsh -fc '
     for option in nomatch no_nomatch; do
         setopt "$option"
-        unset _DOTFILES_ENV_LOADED
+        unset _DOTFILES_ENV_FINGERPRINT
         source "$DOTFILES_DIR/shell/env.sh"
         [[ "$option" == nomatch && -o nomatch || "$option" == no_nomatch && ! -o nomatch ]] || exit 18
         [[ -z "${_dotfiles_env_fragment+x}${_dotfiles_env_fragments+x}${_dotfiles_env_nomatch+x}" ]] || exit 19

@@ -82,4 +82,20 @@ if [ -n "${BASH_VERSION:-}" ] || [ -n "${ZSH_VERSION:-}" ]; then
     # The only dedup non-interactive agent shells get; /etc/profile.d scripts
     # can append on every login shell.
     command -v _dotfiles_dedupe_path >/dev/null 2>&1 && _dotfiles_dedupe_path
+
+    # Hand off this startup's completed check to interactive initialization.
+    # Bind it to this process and remove export status even under set -a.
+    # Children still enter Layer 0 themselves; initialization consumes it.
+    case $- in
+        *i*)
+            _dotfiles_env_startup_checked=$$
+            if [ -n "${BASH_VERSION:-}" ]; then
+                # shellcheck disable=SC3045  # Bash-only branch
+                export -n _dotfiles_env_startup_checked
+            else
+                # shellcheck disable=SC3044  # Zsh-only branch
+                typeset +x _dotfiles_env_startup_checked
+            fi
+            ;;
+    esac
 fi

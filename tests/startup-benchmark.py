@@ -200,7 +200,7 @@ class Fixture:
     def sample(self, shell: str, mode: str) -> float:
         checks = [
             '[[ "$DOTFILES_DIR" == "$DOTFILES_BENCH_TREE" ]] || exit 81',
-            '[[ "${_DOTFILES_ENV_LOADED:-}" == 1 ]] || exit 82',
+            '[[ -n "${_DOTFILES_ENV_FINGERPRINT:-}${_DOTFILES_ENV_LOADED:-}" ]] || exit 82',
             '[[ "${DOTFILES_BENCH_PROJECT:-}" == "$PWD" ]] || exit 83',
         ]
         if mode == "snapshot":

@@ -8,13 +8,43 @@
 # ~/.shell.env and ~/.shell.env.d/*.sh, sourced at the end of this file;
 # then direnv, which shell/env-runtime.sh applies afterwards.
 #
-# The guard is exported so child shells inherit the composed environment
-# instead of re-prepending the same directories at every nesting level.
-# `reload` unsets it to force recomputation. CWD-sensitive exports live in
+# The exported fingerprint lets child shells reuse an unchanged environment.
+# Changed inputs refresh even under a long-lived parent. `reload` clears the
+# fingerprint to force recomputation. CWD-sensitive exports live in
 # shell/env-runtime.sh; interactive tool init lives in shell/tool-init.sh.
 
-[[ -n "${_DOTFILES_ENV_LOADED:-}" ]] && return 0
-export _DOTFILES_ENV_LOADED=1
+source "$DOTFILES_DIR/shell/env-fingerprint.sh"
+_dotfiles_env_fingerprint
+unset -f _dotfiles_env_fingerprint
+unset _DOTFILES_ENV_LOADED
+if [[ "$_dotfiles_env_racy" == 0 && -n "$_dotfiles_env_current" && "${_DOTFILES_ENV_FINGERPRINT:-}" == "$_dotfiles_env_current" ]]; then
+    # A read-only cache still permits reuse of an equal stat-derived fingerprint.
+    if [[ "$_dotfiles_env_cache_hit" == 0 ]]; then
+        source "$DOTFILES_DIR/shell/env-cache.sh"
+        _dotfiles_env_store
+        unset -f _dotfiles_env_store _dotfiles_env_capture
+    fi
+    unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_racy \
+        _dotfiles_env_input_names _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates _dotfiles_env_targets
+    return 0
+fi
+
+# direnv owns the active project's diff. Rebuilding under it would overwrite
+# project exports without making direnv reapply them, or corrupt its old base.
+# Defer until env-runtime.sh unloads that scope; do not unwind its diff here.
+if [[ -n "${DIRENV_DIFF:-}${DIRENV_WATCHES:-}" ]]; then
+    _dotfiles_env_deferred=1
+    unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_input_names \
+        _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates _dotfiles_env_targets _dotfiles_env_racy
+    return 0
+fi
+
+_dotfiles_env_inherited_path="${PATH:-}"
+_dotfiles_env_previous_path="${_DOTFILES_ENV_PATH:-}"
+if [[ -z "${_DOTFILES_BASE_PATH+x}" ]]; then
+    export _DOTFILES_BASE_PATH="${PATH:-}"
+fi
+PATH="$_DOTFILES_BASE_PATH"
 
 # ==============================================================================
 # PATH Composition
@@ -168,14 +198,34 @@ fi
 # Keep sourcing at the caller's scope, as with ~/.shell.env. Glob order is
 # filename order; an absent or empty directory is fine in both Bash and Zsh.
 _dotfiles_env_nomatch=0
+_dotfiles_env_failglob=0 _dotfiles_env_nullglob=0
 if [[ -n "${ZSH_VERSION:-}" ]] && [[ -o nomatch ]]; then
     _dotfiles_env_nomatch=1
     unsetopt nomatch
 fi
+if [[ -n "${BASH_VERSION:-}" ]]; then
+    if shopt -q failglob; then _dotfiles_env_failglob=1; fi
+    if shopt -q nullglob; then _dotfiles_env_nullglob=1; fi
+    shopt -u failglob nullglob
+fi
 _dotfiles_env_fragments=("$HOME"/.shell.env.d/*.sh)
 if (( _dotfiles_env_nomatch )); then setopt nomatch; fi
+if (( _dotfiles_env_failglob )); then shopt -s failglob; fi
+if (( _dotfiles_env_nullglob )); then shopt -s nullglob; fi
 for _dotfiles_env_fragment in "${_dotfiles_env_fragments[@]}"; do
     [[ ! -f "$_dotfiles_env_fragment" || ! -r "$_dotfiles_env_fragment" ]] \
         || source "$_dotfiles_env_fragment"
 done
-unset _dotfiles_env_fragment _dotfiles_env_fragments _dotfiles_env_nomatch
+unset _dotfiles_env_fragment _dotfiles_env_fragments _dotfiles_env_nomatch _dotfiles_env_failglob _dotfiles_env_nullglob
+
+source "$DOTFILES_DIR/shell/env-path.sh"
+_dotfiles_env_finish_path
+unset -f _dotfiles_env_finish_path
+if [[ "$_dotfiles_env_cache_hit" == 0 ]]; then
+    source "$DOTFILES_DIR/shell/env-cache.sh"
+    _dotfiles_env_store
+    unset -f _dotfiles_env_store _dotfiles_env_capture
+fi
+export _DOTFILES_ENV_FINGERPRINT="$_dotfiles_env_current"
+unset _dotfiles_env_current _dotfiles_env_cache_hit _dotfiles_env_inherited_path _dotfiles_env_previous_path \
+    _dotfiles_env_input_names _dotfiles_env_files _dotfiles_env_metadata _dotfiles_env_dates _dotfiles_env_targets _dotfiles_env_racy

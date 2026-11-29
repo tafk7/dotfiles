@@ -24,10 +24,17 @@ interactive Bash follows `.bashrc -> .profile`. A startup-reading
 non-interactive Bash stops after Layer 0; plain `bash -c` and Bash shebangs do
 not read these files.
 
+Interactive initialization consumes a process-bound marker from the profile,
+so each startup checks environment freshness once. The marker is never exported
+and is removed before loading interactive tools. Children still check their
+inputs; `reload` and `reload --soft` check again. Directly sourcing
+`shell/init.sh` without a pending profile handoff also checks freshness.
+
 Zsh always reads `.zshenv`, which loads Layer 0, and reads `.zshrc` only for
-interactive sessions. Layer 0's load guards (`_DOTFILES_BASE_ENV`, `_DOTFILES_ENV_LOADED`)
-are exported so nested shells reuse the composed environment; `tmux.conf`
-drops them from the server's global environment, so every new pane computes
+interactive sessions. The POSIX baseline's `_DOTFILES_BASE_ENV` guard and the
+environment layer's `_DOTFILES_ENV_FINGERPRINT` are exported so nested shells
+reuse an unchanged environment; `tmux.conf` drops the startup markers from
+the server's global environment, so every new pane computes
 its own. Layer 0 does not resolve themes, query tmux, define public
 interactive commands, or remove externally owned functions.
 
@@ -49,20 +56,148 @@ Variables dotfiles owns (`EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`,
 `PI_TELEMETRY=0`) resolve in three layers, each overriding the one before: the
 repo default, `~/.shell.env` followed by `~/.shell.env.d/*.sh` in filename
 order, then an allowed `.envrc`. An inherited value
-never wins over them, so a changed default reaches the next shell that
-computes Layer 0.
+never wins over them when the layer recomputes.
 
 The optional machine fragment directory accepts readable regular `*.sh` files
-(including symlinks to such files). Like `~/.shell.env`, fragments run once per
-shell tree through the exported `_DOTFILES_ENV_LOADED` guard. They contain only
+(including symlinks to such files). Like `~/.shell.env`, fragments are reread
+when their inputs change. They contain only
 environment setup (exports and PATH), with no functions, aliases, output or
-prompts. Both `reload` and `reload --soft` clear the guard and reread them.
+prompts. Both `reload` and `reload --soft` clear the fingerprint and reread them.
 Startup deduplicates PATH, retaining the first occurrence; see the
 [PATH fragment example](customization.md#local-overrides).
+
+The fingerprint contains the checkout path and Git revision plus each readable
+machine environment input's path and mtime (including subsecond precision).
+It contains no input values. Git refs are read with shell builtins, including
+packed refs and worktrees. Copies without Git metadata include the layer files
+instead. Bash and Zsh use the same metadata format. Writes within a filesystem
+clock tick can share an exact mtime, so recent inputs remain racy as described
+below. Once an input has aged and its reference is published, an edit retaining
+that exact mtime is not detected until `reload` or a fresh process tree, even if
+its size changes. This includes tools preserving timestamps and filesystems
+whose clock resolution is coarser than the publication margin.
+
+The metadata cache lives in `${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/env-v4/`.
+Its `current` index identifies the checkout, HOME, revision and
+ordered input names, then names one immutable empty reference per input. Each
+reference name records the timestamp; its mtime is the captured input mtime.
+For a symlinked input, or a fragment reached through a symlinked environment
+directory, the name also records the target's device and inode. A companion
+cache symlink points to the captured resolved target. Matching uses builtin
+`-ef` to detect a retarget even when the two files have identical mtimes.
+The cache contains no input values and is never sourced as shell code.
+The fingerprint helper contains only discovery and matching checks. Timestamp
+capture, the racy-window clock and symlink resolution share the cache file with
+the writer; that file is sourced only on a miss. Audit discovery calls capture
+but never calls the writer. Index hits parse neither; an inherited skip after a
+metadata miss loads capture and runs one `stat`.
+
+Cache states and transitions:
+
+- **Matching:** read one index snapshot, compare the current name list and
+  revision, and check reference existence and input/reference mtime with builtin
+  `-nt` in both directions. This detects preserved older or newer timestamps
+  from `cp -p`. Input content is not read to validate freshness. No process is
+  started and no file is written. Matching inherited fingerprints skip composition.
+- **Fresh tree:** matching references still need no writes or external commands;
+  the environment composes because there is no matching inherited fingerprint.
+- **Stale, missing or corrupt index:** collect nanosecond timestamps with
+  one batched `stat`. If the resulting fingerprint matches the inherited one,
+  composition still skips, even with an unwritable cache. Otherwise compose,
+  then publish a replacement index. Unchanged
+  references are reused. Missing/changed references are created in a private
+  staging directory, assigned the **captured** timestamp, and atomically moved
+  to immutable names. The complete index is published by one atomic rename.
+  Wrong identities or versions, incomplete/extra records, foreign reference
+  paths, a symlinked or foreign-owned index, and malformed names cause a miss,
+  never an unchecked skip. Reference names are validated together, once per snapshot.
+- **Racy input:** if an input's integer mtime is within one second of capture
+  time in either direction, do not publish an index. This covers a full
+  one-second filesystem tick (the conservative integer comparison can defer
+  publication for almost two seconds). New shells compose until the input
+  ages. Their fingerprint includes a racy marker for that shell's lifetime,
+  so **each direct child** rereads its inputs even after they age. This avoids
+  inheriting partial content from a save. Grandchildren can skip once their
+  parent has the aged fingerprint. Start a new shell or reload after the input
+  has aged past the margin to clear the marker; `dotfiles verify` lists stale
+  running shells. No prompt hook clears it automatically. The window uses the
+  local clock; if no builtin clock is available, inputs remain racy.
+
+Readers hold one opened index while writers publish complete snapshots. An edit
+after capture leaves an old reference, so the next shell detects it; copying the
+live input's timestamp instead would hide that race. Concurrent writers may
+publish different snapshots, but each reader validates against live inputs.
+A lost publication race costs a metadata check. Missing references or cache
+write failures fall back to `stat`; equal inherited fingerprints still skip
+composition. A symlink target is resolved before composition and its captured
+device/inode is checked before publishing its companion cache link, so a
+retarget during capture cannot label a different target with the old identity.
+Companion links and references are moved before the complete index is published.
+Old immutable references are retained to avoid invalidating readers; concurrent
+writers can each leave references for the same change. Deleting the cache is
+safe and forces reconstruction. The fast path trusts reference files and their
+companion links; someone able to replace them in the user's cache can hide later
+edits, for example by replacing a reference with a link to its input. Keep the
+cache private, as with the machine input files themselves.
+Metadata checks are snapshots, so an edit after a shell's last check reaches the
+next shell. The index uses length-prefixed input names and delimited reference
+names, so input names may contain spaces, newlines or delimiters. It is read to
+EOF in one snapshot with Bash's builtin read or zsh/mapfile; embedded NUL bytes
+or truncated records are corrupt. Zsh falls back to read if the module is
+unavailable or the caller already owns an ordinary mapfile parameter. A module
+loaded for this read is unloaded immediately afterwards.
+Environment fragments should be small text files.
+
+The separate POSIX `_DOTFILES_BASE_ENV` guard remains once per process tree.
+A checkout update that changes its locale, PAGER or LESS defaults requires
+`reload` or a fresh tree to apply those defaults. Machine-input overrides of
+those variables still follow the environment fingerprint.
+
+Matching fingerprints skip composition. A changed input, new or removed fragment,
+updated checkout, or missing inherited fingerprint triggers a refresh, even under
+a long-lived parent. The layer exports `_DOTFILES_BASE_PATH` (PATH before its first
+run) and `_DOTFILES_ENV_PATH` (its composed PATH). Refreshes rebuild from the base,
+then preserve inherited additions absent from the previous output at their prior
+positions. A harness-prepended directory therefore stays first, while repeated
+refreshes do not stack the layer's entries. A refresh restores directories a
+harness removed from the recorded base or layer output. Removing an export
+line or a fragment does not unset its non-PATH variables in an already-loaded
+parent or its children, including secret-looking variables. They persist until
+a fresh process tree; the layer does not track or unset their names. Write
+machine inputs idempotently: every refresh applies them to inherited non-PATH
+values, so blindly prepending to another variable can stack entries.
+Parents from older versions have no recorded base: their first refresh adopts
+their inherited PATH as the base, so retiring old PATH entries may need a fresh tree.
+tmux panes also adopt the server's composed PATH as their base because tmux
+clears the PATH markers. A removed fragment's PATH entry can remain in new
+panes until `dotfiles refresh` updates the server environment.
+
+Inside an already-active direnv scope, a fingerprint miss defers composition.
+Rebuilding there would overwrite project exports and invalidate direnv's restore
+base. The inherited project environment stays in effect. A shell starting outside
+the scope lets direnv unload it, then refreshes the machine layer. A parent without
+active direnv gets fresh machine inputs followed by the allowed project environment.
 
 Project activation follows shell startup semantics: `zsh -c` refreshes direnv
 through `.zshenv`; plain `bash -c` reads no dotfiles and inherits its parent's
 environment, while `bash -lc` refreshes through the login chain.
+
+`dotfiles verify` includes a read-only **Shell inputs** audit: user files and tool
+directories/fragments, their layer and `# owner: NAME` header, links into Git
+checkouts, literal by-name double sources, environment fragments that appear to
+define functions/aliases or print, and secret-looking variable names. It never
+executes these inputs or prints variable values. Text checks are conservative;
+dynamic shell code and indirect sources may need manual review. Inherited
+secret-looking names without a known input are reported with an unknown owner.
+
+On Linux the audit also names this user's processes, running for at least a minute
+under the same HOME, whose inherited fingerprint is stale (or whose only marker is
+the old load guard). `/proc` exposes the environment at exec, so these are parent
+processes' inherited states; interactive running shells are checked using their
+own load records. The report distinguishes running shells needing reload, parents
+whose new shells refresh automatically, and refreshes deferred under active direnv.
+Unreadable/exited processes are advisory limits. All shell audit findings are
+advisory and do not make verification fail.
 
 ## Installation dimensions
 

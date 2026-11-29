@@ -120,4 +120,13 @@ line="$(report | grep $'^advisory\tRunning\tcodex\t' || true)"
 # No runtime directory: the limit is reported, not taken as current.
 [[ "$(XDG_RUNTIME_DIR='' staleness_report 2>/dev/null)" == *"not tracked: XDG_RUNTIME_DIR is unset"* ]] || fail "missing runtime dir"
 
+# A running shell records its own fingerprint (Linux environ only records
+# what it inherited at exec). New shells refresh, but this one needs reload.
+bash -c 'source "$1/shell/env.sh"; source "$1/shell/staleness.sh"; exec sleep 60' _ "$ROOT" &
+fingerprint_shell=$!; pids+=("$fingerprint_shell"); wait_record "$fingerprint_shell"
+printf 'export STALENESS_TEST=changed-input\n' > "$HOME/.shell.env"
+out="$(report)"
+[[ "$out" == *'running shell(s) have a stale environment fingerprint:'*"$fingerprint_shell"*'new shells will refresh automatically'* ]] \
+    || fail "running environment and future-shell freshness were not distinguished: $out"
+
 printf 'staleness: ok\n'

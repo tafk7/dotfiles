@@ -139,7 +139,7 @@ reload() {
     local shell_path
     case "${1:-}" in
         --soft)
-            unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED
+            unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED
             # Keeps this shell's load time: a soft reload cannot remove old
             # definitions, so it stays stale (shell/staleness.sh).
             _DOTFILES_SOFT_RELOAD=1
@@ -171,7 +171,7 @@ reload() {
         history -a
         shell_path="$BASH"
     fi
-    unset _DOTFILES_ENV_LOADED _DOTFILES_BASE_ENV _PROFILE_LOADED
+    unset _DOTFILES_ENV_FINGERPRINT _DOTFILES_BASE_ENV _PROFILE_LOADED
     exec "$shell_path" -l
 }
 
