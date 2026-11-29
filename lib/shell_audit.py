@@ -66,11 +66,14 @@ def assignment_names(text: str) -> set[str]:
     Keep quotes and substitutions inside their enclosing word. This deliberately
     omits computed/quoted names; it does not evaluate shell syntax or expansions.
     """
-    words, word, stack = [], [], []
-    index = line_start = 0
+    words, word, stack, documents = [], [], [], []
+    index = 0
     while index < len(text):
         char = text[index]
         if char == "\\" and (not stack or stack[-1] != "'"):
+            if text[index:index + 2] == "\\\n":
+                index += 2
+                continue
             word.extend(text[index:index + 2])
             index += 2
             continue
@@ -86,23 +89,68 @@ def assignment_names(text: str) -> set[str]:
                 stack.append(char)
         elif text[index:index + 2] in ("$(", "${", "<(", ">("):
             word.extend(text[index:index + 2])
-            stack.append("}" if text[index + 1] == "{" else ")")
+            stack.append("}" if text[index + 1] == "{" else "arithmetic)" if text[index:index + 3] == "$((" else ")")
             index += 2
+            continue
+        elif text[index:index + 3] == "<<<" and (not stack or stack[-1] == ")"):
+            word.extend("<<<")
+            index += 3
+            continue
+        elif text[index:index + 2] == "<<" and (not stack or stack[-1] == ")"):
+            strip_tabs = text[index:index + 3] == "<<-"
+            cursor = index + (3 if strip_tabs else 2)
+            while cursor < len(text) and text[cursor] in " \t":
+                cursor += 1
+            start, quote = cursor, ""
+            while cursor < len(text):
+                token = text[cursor]
+                if token == "\\" and quote != "'":
+                    cursor += 2
+                    continue
+                if quote:
+                    if token == quote:
+                        quote = ""
+                elif token in ("'", '"'):
+                    quote = token
+                elif token.isspace() or token in ";&|()<>":
+                    break
+                cursor += 1
+            delimiter, = shlex.split(text[start:cursor])
+            documents.append((delimiter, strip_tabs))
+            word.extend(text[index:cursor])
+            index = cursor
+            continue
+        elif char == "\n" and documents and (not stack or stack[-1] not in ("'", '"', "`")):
+            cursor = index + 1
+            for delimiter, strip_tabs in documents:
+                while cursor < len(text):
+                    end = text.find("\n", cursor)
+                    end = len(text) if end < 0 else end
+                    data = text[cursor:end]
+                    cursor = end + 1
+                    if (data.lstrip("\t") if strip_tabs else data) == delimiter:
+                        break
+                else:
+                    raise ValueError("incomplete here-document")
+            documents.clear()
+            if stack:
+                word.append("\n")
+            else:
+                if word:
+                    words.append("".join(word))
+                    word = []
+                words.append(";")
+            index = cursor
             continue
         elif stack:
             word.append(char)
-            if char == stack[-1]:
+            if char == stack[-1][-1]:
                 stack.pop()
-            elif stack[-1] == ")" and char == "(":
-                stack.append(")")
-        elif text[index:index + 2] == "<<":
-            if word:
-                words.append("".join(word))
-                word = []
-            strip_tabs = text[index:index + 3] == "<<-"
-            words.append("<<-" if strip_tabs else "<<")
-            index += 3 if strip_tabs else 2
-            continue
+            elif stack[-1].endswith(")") and char == "(":
+                stack.append(stack[-1])
+        elif char == "(" and ASSIGNMENT.fullmatch("".join(word)):
+            word.append(char)
+            stack.append(")")
         elif char == "#" and not word:
             end = text.find("\n", index)
             index = len(text) if end < 0 else end
@@ -113,33 +161,11 @@ def assignment_names(text: str) -> set[str]:
                 word = []
             if char == "\n" or char in ";&|()":
                 words.append(";")
-            if char == "\n":
-                line = words[line_start:]
-                cursor = index + 1
-                for position, token in enumerate(line):
-                    if token not in ("<<", "<<-"):
-                        continue
-                    try:
-                        delimiter, = shlex.split(line[position + 1])
-                    except (IndexError, ValueError):
-                        return set()
-                    while cursor < len(text):
-                        end = text.find("\n", cursor)
-                        end = len(text) if end < 0 else end
-                        data = text[cursor:end]
-                        cursor = end + 1
-                        if (data.lstrip("\t") if token == "<<-" else data) == delimiter:
-                            break
-                    else:
-                        return set()
-                line_start = len(words)
-                index = cursor
-                continue
         else:
             word.append(char)
         index += 1
-    if stack:
-        return set()  # Incomplete syntax cannot safely identify further names.
+    if stack or documents:
+        raise ValueError("incomplete syntax")
     if word:
         words.append("".join(word))
     names = set()
@@ -192,7 +218,12 @@ def audit_input(path: Path, layer: str, default_owner: str, double_sources: set[
                 outcome(str(path), f"owner: {owner}; {message}; environment fragments must only set exports and PATH")
         if path in double_sources:
             outcome(str(path), f"owner: {owner}; also sourced by ~/.shell.env (double load)")
-    for name in sorted(assignment_names(code)):
+    try:
+        names = assignment_names(text)
+    except ValueError:
+        outcome(str(path), f"could not parse {path}; findings may be incomplete")
+        names = set()
+    for name in sorted(names):
         if SECRET_NAME.search(name):
             reported.add(name)
             outcome(name, f"secret-looking environment name; owner: {owner}; input: {path}; value withheld")

@@ -53,6 +53,54 @@ local EIGHTH_KEY=eight
         self.assertNotIn("VALUE_SECRET", output)
         self.assertIn("ACTUAL_KEY\t", output)
 
+    def test_array_values_are_never_names(self):
+        values = ("dGhpc0tleQabcKEY", "ARRAY_SECRET", "APPEND_TOKEN")
+        output = self.report('''TOKENS=(dGhpc0tleQabcKEY== 'ARRAY_SECRET=hidden')
+TOKENS+=(APPEND_TOKEN=hidden)
+export ACTUAL_KEY=hidden
+''')
+        self.assertIn("ACTUAL_KEY\t", output)
+        for value in values:
+            self.assertNotIn(value, output)
+        for line in output.splitlines():
+            fields = line.split("\t")
+            if "secret-looking" in fields[-1]:
+                self.assertRegex(fields[2], r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    def test_substitution_here_document_values_are_never_names(self):
+        output = self.report('''SAFE=$(cat <<DATA
+a)
+abKeyQz9=hidden
+DATA
+)
+export ACTUAL_KEY=hidden
+''')
+        self.assertNotIn("abKeyQz9", output)
+        self.assertIn("ACTUAL_KEY\t", output)
+
+    def test_here_string_does_not_hide_following_names(self):
+        output = self.report('read -r X <<< "$Y"\nexport ACTUAL_KEY=hidden\n')
+        self.assertIn("ACTUAL_KEY\t", output)
+        self.assertNotIn("could not parse", output)
+
+    def test_substitution_here_document_apostrophe_is_data(self):
+        output = self.report("SAFE=$(cat <<DATA\nit's data\nDATA\n)\nexport ACTUAL_KEY=hidden\n")
+        self.assertIn("ACTUAL_KEY\t", output)
+        self.assertNotIn("could not parse", output)
+
+    def test_assignment_continuation(self):
+        output = self.report("A_KEY=one \\\nB_TOKEN=two command\n")
+        self.assertIn("A_KEY\t", output)
+        self.assertIn("B_TOKEN\t", output)
+
+    def test_incomplete_syntax_has_one_parse_advisory(self):
+        for text in ("export SAFE='unfinished", "cat <<DATA\nunclosed\n"):
+            with self.subTest(text=text):
+                output = self.report(text)
+                self.assertEqual(output.count("could not parse"), 1)
+                self.assertIn("findings may be incomplete", output)
+                self.assertNotIn("unfinished", output)
+
     def test_symlink_loop_does_not_stop_audit(self):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
