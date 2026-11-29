@@ -130,6 +130,23 @@ class Freshness(unittest.TestCase):
                     self.assertEqual(child["LOAD_COUNT"], "1")
                     self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], parent["_DOTFILES_ENV_FINGERPRINT"])
 
+    def test_symlink_target_with_trailing_newline_warms_cache(self):
+        stamp = time.time_ns() - 10_000_000_000
+        a, b = self.root / "target-a\n", self.root / "target-b\n"
+        self.write(a, "export TARGET_VALUE=a\n", stamp)
+        self.write(b, "export TARGET_VALUE=b\n", stamp)
+        link = self.home / ".shell.env"
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                link.symlink_to(a)
+                try:
+                    parent = self.shell(shell)
+                    self.shell(shell, parent, before='source "$DOTFILES_DIR/shell/env-fingerprint.sh"; _dotfiles_env_fingerprint; [[ "$_dotfiles_env_cache_hit" == 1 ]] || exit 82')
+                    link.unlink(); link.symlink_to(b)
+                    self.assertEqual(self.shell(shell, parent)["TARGET_VALUE"], "b")
+                finally:
+                    link.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

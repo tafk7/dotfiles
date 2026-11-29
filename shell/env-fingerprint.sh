@@ -119,7 +119,7 @@ _dotfiles_env_fingerprint() {
         [[ -z "${ZSH_VERSION:-}" ]] || slot=$(( count + 1 ))
         file="${inputs[slot]}" target=""
         if [[ -L "$file" ]] || { (( directory_link )) && [[ "$file" == "$HOME/.shell.env.d/"* ]]; }; then
-            target=$(readlink -f -- "$file" 2>/dev/null) || valid=0
+            IFS= read -r -d '' target < <(readlink -fz -- "$file" 2>/dev/null) || valid=0
             _dotfiles_env_metadata+=("$seconds.$nano.link.${identity/:/.}")
             _dotfiles_env_current+="${seconds}:${nano}:link:$identity|"
         else
