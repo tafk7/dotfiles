@@ -54,6 +54,32 @@ class Freshness(unittest.TestCase):
                     env = self.shell(shell, env)
                 self.assertEqual(env["MY_LIBPATH"], str(self.home / "lib"))
 
+    def test_missing_capture_helper_never_freezes_children(self):
+        repo = self.root / "partial-copy"
+        (repo / "shell").mkdir(parents=True)
+        for name in ("env.sh", "env-fingerprint.sh", "env-path.sh"):
+            shutil.copy2(ROOT / "shell" / name, repo / "shell" / name)
+        self.env["DOTFILES_DIR"] = str(repo)
+        path = self.home / ".shell.env"
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                self.write(path, "export CAPTURE_VALUE=one\n")
+                arguments = [shell, "--noprofile", "--norc"] if shell == "bash" else [shell, "-f"]
+
+                def load(env):
+                    result = subprocess.run(arguments + ["-c", 'source "$DOTFILES_DIR/shell/env.sh"; command env -0'],
+                                            env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    # A partial install reports its missing helper on stderr.
+                    return dict(item.decode().split("=", 1) for item in result.stdout.split(b"\0") if item)
+
+                parent = load(self.env)
+                self.write(path, "export CAPTURE_VALUE=two\n")
+                child = load(parent)
+                self.assertEqual(child["CAPTURE_VALUE"], "two")
+                self.assertEqual(parent["_DOTFILES_ENV_FINGERPRINT"], "")
+                self.assertEqual(child["_DOTFILES_ENV_FINGERPRINT"], "")
+
     def test_readonly_missing_cache_ancestor_never_starts_writer(self):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()

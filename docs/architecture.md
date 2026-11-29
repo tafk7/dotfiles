@@ -83,7 +83,8 @@ The cache contains no input values and is never sourced as shell code.
 The fingerprint helper contains only discovery and matching checks. Timestamp
 capture, the racy-window clock and symlink resolution share the cache file with
 the writer; that file is sourced only on a miss. Audit discovery calls capture
-but never calls the writer. Matching and inherited-skip paths parse neither.
+but never calls the writer. Index hits parse neither; an inherited skip after a
+metadata miss loads capture and runs one `stat`.
 
 Cache states and transitions:
 

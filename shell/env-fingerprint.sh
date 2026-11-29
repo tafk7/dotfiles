@@ -100,8 +100,7 @@ _dotfiles_env_fingerprint() {
     _dotfiles_env_cache_hit=0
     _dotfiles_env_input_names="$saved"
     _dotfiles_env_files=("${inputs[@]}")
-    source "$DOTFILES_DIR/shell/env-cache.sh"
-    _dotfiles_env_capture "$directory_link"
+    source "$DOTFILES_DIR/shell/env-cache.sh" && _dotfiles_env_capture "$directory_link" || _dotfiles_env_current=""
     unset -f _dotfiles_env_capture _dotfiles_env_store
     return 0
 }
