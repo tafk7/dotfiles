@@ -14,7 +14,7 @@ tags as they stand.
 Handlers, by kind:
   eget tools          GitHub release; eget.toml's tag; assets selected per
                       architecture and checked against GitHub's digests
-  neovim, eget, tmux  GitHub release assets (or tmux's source archive)
+  neovim, eget, tmux, elan  GitHub release assets (or tmux's source archive)
   nvm                 the tag's install.sh
   node                nodejs.org's index and SHASUMS256.txt; the bundled npm
   rust                the channel manifest, available on both architectures
@@ -187,6 +187,21 @@ def bump_tmux(version: str | None, security: bool) -> None:
     set_rows("tmux", [{"arch": "any", "want": tag, "source": "tmux/tmux", "artifact": asset,
                        "sha256": sha256(data), "member": "-", "identity": f"version:{tag}"}])
     report("tmux", before, tag)
+
+
+def bump_elan(version: str | None, security: bool) -> None:
+    release = gh_release("leanprover/elan", version, security)
+    tag = release["tag_name"]
+    rows = []
+    for arch in ARCHES:
+        asset = f"elan-{arch}-unknown-linux-gnu.tar.gz"
+        data = gh_asset(release, asset, "leanprover/elan")
+        lockgen.member_bytes(data, asset, "elan-init")
+        rows.append({"arch": arch, "want": tag, "source": "leanprover/elan", "artifact": asset,
+                     "sha256": sha256(data), "member": "elan-init", "identity": f"version:{tag.removeprefix('v')}"})
+    before = current_want("elan")
+    set_rows("elan", rows)
+    report("elan", before, tag)
 
 
 def bump_nvm(version: str | None, security: bool) -> None:
@@ -382,7 +397,7 @@ def bump_sbx(version: str | None, security: bool) -> None:
 
 # --- dispatch -----------------------------------------------------------------------
 
-HANDLERS = {"neovim": bump_neovim, "eget": bump_eget_bootstrap, "tmux": bump_tmux, "nvm": bump_nvm,
+HANDLERS = {"neovim": bump_neovim, "eget": bump_eget_bootstrap, "tmux": bump_tmux, "nvm": bump_nvm, "elan": bump_elan,
             "node": bump_node, "rust": bump_rust, "aws-cli": bump_aws, "vim-plug": bump_vim_plug, "sbx": bump_sbx}
 
 

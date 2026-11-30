@@ -12,7 +12,8 @@ development and local Docker Sandboxes:
 
 `work` includes the lower config, bash, and dev tiers, then adds NVM with the
 pinned Node release (and the npm it bundles) as its default, Docker Engine and
-Docker host access, rustup with the pinned Rust toolchain as its default, and,
+Docker host access, rustup with the pinned Rust toolchain as its default,
+[elan for project-selected Lean toolchains and shared Mathlib builds](lean.md), and,
 where sbx applies, `docker-sbx` with KVM host access and its kit builder.
 Project versions (`.nvmrc`, `rust-toolchain.toml`) and other installed
 releases are never changed; Node and the toolchain move only with

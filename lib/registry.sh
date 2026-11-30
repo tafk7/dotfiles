@@ -73,6 +73,7 @@ tmux            -               installer  dev   -             -              - 
 nvm             -               installer  work  -             -              -       -                  -                 file-nonempty $HOME/.nvm/nvm.sh
 node            -               installer  work  -             -              -       -                  -                 function _registry_node_present
 rust            rustc           installer  work  -             -              -       -                  -                 command cargo
+elan            -               installer  work  -             -              -       -                  -                 runs
 claude          -               installer  -     ai            -              -       -                  -                 -
 codex           -               installer  -     ai            -              -       -                  -                 runs
 opencode        -               installer  -     ai            -              -       -                  -                 -
@@ -184,6 +185,13 @@ node       removal-instructions   Run 'nvm uninstall <version>' for one release;
 rust       ownership-roots        $HOME/.cargo|$HOME/.rustup
 rust       update-contract        vendor-installer-in-place
 rust       removal-instructions   Run 'rustup self uninstall' after separately backing up any Cargo credentials/configuration.
+elan       update-source          leanprover/elan
+elan       relative-binary        elan
+elan       ownership-roots        $HOME/.elan
+elan       update-contract        staged-installer-preserve-toolchains
+elan       paths                  $HOME/.elan/bin/elan|$HOME/.elan/bin
+elan       companions             lean lake
+elan       removal-instructions   $HOME/.elan settings and toolchains, and $HOME/.local/share/lean/mathlib builds, are preserved
 claude     ownership-roots        $HOME/.local/bin|$HOME/.local/share/claude
 claude     update-contract        moving-vendor-installer
 claude     paths                  $HOME/.local/bin/claude|$HOME/.local/share/claude
@@ -243,7 +251,7 @@ eget
 starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd
 shellcheck harper-ls wsl2-ssh-agent
 packages:dev zsh tmux neovim
-packages:work docker sbx nvm node rust
+packages:work docker sbx nvm node rust elan
 jq claude codex opencode pi omp antigravity
 xrdp tailscale azure-cli gcloud aws-cli
 "
@@ -470,7 +478,9 @@ tool_binary_path() {
     [[ -n "$binary" ]] || return 1
     # These standalone binaries may have a machine's launcher ahead on PATH.
     # Management checks the binary itself; interactive calls keep the launcher.
-    if [[ ( "$name" == antigravity || "$name" == omp ) && -x "$HOME/.local/bin/$binary" ]]; then
+    if [[ "$name" == elan && -x "$HOME/.elan/bin/elan" ]]; then
+        printf '%s\n' "$HOME/.elan/bin/elan"
+    elif [[ ( "$name" == antigravity || "$name" == omp ) && -x "$HOME/.local/bin/$binary" ]]; then
         printf '%s\n' "$HOME/.local/bin/$binary"
     else
         command -v "$binary"

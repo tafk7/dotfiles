@@ -21,6 +21,8 @@ direnv	aarch64	v2.38.2	direnv/direnv	direnv.linux-arm64	ec2a32dbe2f19dd085bd9315
 direnv	x86_64	v2.38.2	direnv/direnv	direnv.linux-amd64	148820a187930d36ca6a204504e5cdb30d8396cd1a97e64c3b3f10d793c11247	-	sha256:148820a187930d36ca6a204504e5cdb30d8396cd1a97e64c3b3f10d793c11247
 eget	aarch64	v1.3.4	zyedidia/eget	eget-1.3.4-linux_arm64.tar.gz	2258d8e52a1906e5ac5c32d940b5ff2807ab93873827e4cbe9e959f5ebf16188	eget-1.3.4-linux_arm64/eget	sha256:e441e5b419eda593d8128b34403a8c62b2f2b8bf1fc6df0282e117dc82799f82
 eget	x86_64	v1.3.4	zyedidia/eget	eget-1.3.4-linux_amd64.tar.gz	c6b3da99e494e14a9f8c2877f9eb5891d573a95f436ecba7013cfb7d0992abf5	eget-1.3.4-linux_amd64/eget	sha256:35039e7c73c7a4dcb43eeb629d9101ec07cd7f64211ca9bb262de1811e1ca931
+elan	aarch64	v4.5.0	leanprover/elan	elan-aarch64-unknown-linux-gnu.tar.gz	bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695	elan-init	version:4.5.0
+elan	x86_64	v4.5.0	leanprover/elan	elan-x86_64-unknown-linux-gnu.tar.gz	797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4	elan-init	version:4.5.0
 eza	aarch64	v0.23.5	eza-community/eza	eza_aarch64-unknown-linux-gnu.tar.gz	40b87ae8628aa2ff0f0d2dc24ab52f689631366385c3da630bae745671fd71ec	./eza	sha256:5c906972d53e06fc9d90a147d283fd301281940659448cba290e10f5fbe68535
 eza	x86_64	v0.23.5	eza-community/eza	eza_x86_64-unknown-linux-gnu.tar.gz	35c70c5c43c29108075e58b893234c67ef585f0b53a7eaf8e9e7d4eec9f339b4	./eza	sha256:bed78b55ad59a655f2e28cc92e934da77dc092aa148a698e2bb755a8b55bd2e6
 fd	aarch64	v10.5.0	sharkdp/fd	fd-v10.5.0-aarch64-unknown-linux-gnu.tar.gz	c0ee43802e3313a317c5af2f4eabd6ba13eeedd595af9775f05e18a13ac4f52c	fd-v10.5.0-aarch64-unknown-linux-gnu/fd	sha256:84af02927affcc04af7e4180a23f5ec2525c4a7c6560f3413515c8f1493fa2f1

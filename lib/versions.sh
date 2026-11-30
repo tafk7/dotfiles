@@ -81,7 +81,7 @@ versions_problems() {
             versions_row "$name" "$arch" >/dev/null || printf '%s has no row for %s\n' "$name" "$arch"
         done
     done
-    for name in neovim tmux eget nvm vim-plug sbx node npm rust aws-cli; do
+    for name in neovim tmux eget nvm vim-plug sbx node npm rust elan aws-cli; do
         for arch in x86_64 aarch64; do
             versions_row "$name" "$arch" >/dev/null || printf '%s has no row for %s\n' "$name" "$arch"
         done

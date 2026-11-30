@@ -27,7 +27,7 @@ reset_selection; INSTALL_TIER=work; SELECTED_CAPABILITIES=([ai]=all [tail]=yes [
 # production function.
 # shellcheck disable=SC2218
 DOTFILES_TEST_PLATFORM=ubuntu DOTFILES_TEST_OS_VERSION=24.04 phase_install_packages >/dev/null
-assert_eq "$calls" " eget packages:dev tmux neovim packages:work docker docker-access sbx kvm builder nvm node rust claude codex opencode pi tailscale gcloud" \
+assert_eq "$calls" " eget packages:dev tmux neovim packages:work docker docker-access sbx kvm builder nvm node rust elan claude codex opencode pi tailscale gcloud" \
     "composed work/tail/cloud install order"
 
 calls=""; reset_selection; INSTALL_TIER=work
@@ -76,7 +76,7 @@ done
     tool_applicable() { [[ "$1" != sbx ]]; }
     # shellcheck disable=SC2218
     DRY_RUN=false phase_install_packages >/dev/null
-    assert_eq "$calls" " eget packages:dev tmux neovim packages:work docker docker-access nvm node rust" "work tools where sbx does not apply"
+    assert_eq "$calls" " eget packages:dev tmux neovim packages:work docker docker-access nvm node rust elan" "work tools where sbx does not apply"
     [[ " ${INSTALL_NA[*]} " == *" sbx "* ]] || fail "sbx not recorded as not applicable"
 )
 

@@ -1,0 +1,86 @@
+# Lean and shared Mathlib builds
+
+The work tier installs [elan](https://github.com/leanprover/elan), Lean's
+toolchain manager. Its commands (`elan`, `lean`, `lake`) live in `~/.elan/bin`,
+on the environment producer's PATH and in Bash and Zsh login shells, including
+shells started with a cleared environment. `dotfiles verify --tier work`
+reports elan's version, ownership and command availability without downloading
+a Lean toolchain.
+
+```bash
+./setup.sh --work
+dotfiles apply --only elan            # install just elan in an existing setup
+dotfiles apply --only elan --reinstall=elan  # adopt an existing ~/.elan
+```
+
+An existing elan is preserved until explicitly adopted. Adoption and later
+updates replace its commands while retaining `~/.elan/settings.toml` and all
+installed toolchains. Fresh installs select no default toolchain. Each project
+commits its own `lean-toolchain`; elan downloads that toolchain when `lean` or
+`lake` first needs it. Dotfiles carries no project Lean version.
+
+## Install a Mathlib build
+
+`lean-mathlib` needs Git, Python 3, and elan's `lake` on PATH. Give it an
+upstream tag or commit:
+
+```bash
+lean-mathlib install <mathlib-tag-or-commit>
+lean-mathlib path <full-mathlib-commit>
+lean-mathlib list
+```
+
+`install` resolves the revision to a full Git commit and fetches
+`leanprover-community/mathlib4` into a temporary sibling of
+`~/.local/share/lean/mathlib/<commit>`. It runs `lake exe cache get`,
+`lake build Mathlib`, and an `import Mathlib` check before removing write
+permissions from the tree and renaming it into place. Output from Git and Lake
+goes to stderr; stdout contains the installed path. Cache misses can require
+compilation; the first install needs network access, disk space and time.
+
+A completed build is reused. A partial build is replaced only after the new
+build passes; failures clean up the temporary tree and preserve the existing
+directory. Concurrent installs of the same commit wait on the same local file
+lock. Different revisions coexist. `list` prints complete commits, one per
+line; `path` prints only complete installed builds. Full commits work offline
+for lookup and reuse; tags need an upstream lookup. A killed process can leave
+an ignored `.build-*` temporary directory; it never becomes an installed build.
+
+Read-only permissions prevent accidental edits by concurrent project sessions;
+the owning account can still deliberately change permissions or remove a
+build. Treat installed builds as immutable, and never run `lake update` in them.
+
+## Require it from a project
+
+Install the desired revision once, then put its printed absolute path in the
+project's `lakefile.lean`:
+
+```lean
+import Lake
+open Lake DSL
+
+package «<package-name>»
+require mathlib from "<absolute-path-to-installed-mathlib-commit>"
+```
+
+Use the same `lean-toolchain` as the installed Mathlib tree. Commit the
+project's configuration using a path convention each machine can reproduce;
+replace the placeholders for that machine. Each project/session keeps its own
+writable package and build outputs while requiring the shared Mathlib by path.
+Run Lake in the project, leaving the shared dependency read-only.
+
+## Updates and recovery
+
+Elan's installer version and both Linux archive checksums are in
+`versions.lock`. `dotfiles bump elan [VERSION]` updates those together through
+the usual release cool-down and GitHub digest checks. Apply the reviewed pin
+with `dotfiles apply --only elan`; `--upgrade` keeps this pinned component at
+the lock's version. An explicit `elan self update` bypasses that pin.
+
+Update Mathlib by installing another revision and changing the project's
+required path and `lean-toolchain` together. Old builds stay available for
+other projects and rollback. If an install fails, fix the reported network,
+toolchain or build error and retry the same revision. Roll back a project by
+restoring its previous required path and `lean-toolchain`; roll back elan by
+applying the previous dotfiles pin. Uninstalling elan's commands retains its
+settings, toolchains and Mathlib builds.

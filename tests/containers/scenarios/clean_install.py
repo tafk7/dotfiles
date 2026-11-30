@@ -27,4 +27,14 @@ def run(ctx):
             raise Failure(f"setup.sh {args} exited {result.returncode}: "
                           + " | ".join((result.stdout + result.stderr).strip().splitlines()[-3:]))
     check_install(container, "after install")
-    return "installed with --bash, re-ran clean, verify passed"
+    result = login(container, f"cd {CHECKOUT} && ./bin/dotfiles apply --only elan --no-refresh", timeout=600)
+    if result.returncode != 0:
+        raise Failure(f"elan install exited {result.returncode}: {result.stderr[-500:]}")
+    result = login(container, "env -i HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$USER\" SHELL=/bin/bash TERM=xterm "
+                             "bash -lc 'test \"$(command -v lake)\" = \"$HOME/.elan/bin/lake\"'", timeout=60)
+    if result.returncode != 0:
+        raise Failure("elan proxies missing from a clean login shell")
+    result = login(container, f"cd {CHECKOUT} && ./bin/dotfiles verify --all -v", timeout=600)
+    if result.returncode != 0:
+        raise Failure(f"verify after elan exited {result.returncode}: {result.stderr[-500:]}")
+    return "installed with --bash, re-ran clean, elan installed, clean login PATH and verify passed"

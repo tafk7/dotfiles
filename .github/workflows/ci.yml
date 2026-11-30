@@ -247,6 +247,13 @@ jobs:
           su - test -c 'cd ~/dev/dotfiles && ./bin/dotfiles profile && ./bin/dotfiles verify -v'
           su - test -c 'cd ~/dev/dotfiles && ./bin/verify --tier bash >/dev/null'
 
+      - name: Install pinned elan and check a clean login shell
+        run: |
+          set -euo pipefail
+          su - test -c 'cd ~/dev/dotfiles && ./bin/dotfiles apply --only elan --no-refresh'
+          su - test -c 'env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/bash TERM=xterm bash -lc '\''test "$(command -v lake)" = "$HOME/.elan/bin/lake"'\'''
+          su - test -c 'cd ~/dev/dotfiles && ./bin/dotfiles verify --all -v'
+
   startup-benchmark:
     name: Shell startup benchmark
     runs-on: ubuntu-latest
