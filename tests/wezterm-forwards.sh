@@ -19,6 +19,20 @@ local mux_windows                   -- or the mux's windows, each a list of pane
 local mux_reads, process_reads = 0, 0
 local procs = {}                    -- pid -> process info, for wezterm.procinfo
 local hooks, toggle_replies = {}, {}   -- text -> run once inside a call naming it; outputs for the next toggles
+local early = {}                       -- text -> run once inside a call naming it, before the host acts on it
+local host_holds = {}                  -- the host's live holds by id, as bin/forwards keeps them
+local query_takes                      -- seconds the next forwards queries take on the host
+-- viz's slowest start that still succeeds (lib/viz/access.py): a first ping,
+-- then each retry's pause and ping.
+local viz_budget
+do
+  local f = assert(io.open(arg[4], 'rb')); local viz = f:read('*a'); f:close()
+  local tries = tonumber(viz:match('for _ in range%((%d+)%):%s*time%.sleep'))
+  local pause = tonumber(viz:match('time%.sleep%(([%d.]+)%)'))
+  local ping = tonumber(viz:match("__init__%('localhost', timeout=([%d.]+)%)"))
+  if not (tries and pause and ping) then io.stderr:write('FAIL: viz startup budget not found\n'); os.exit(1) end
+  viz_budget = ping + tries * (pause + ping)
+end
 local clock, real_time = 1000, os.time
 os.time = function(t) if t then return real_time(t) end return clock end
 
@@ -74,9 +88,29 @@ local function has_value(list, value) for _, v in ipairs(list) do if v == value 
 
 local respond
 local function reset(forwards_out, forwards_ok, port_ok, route, distro)
+  host_holds = {}
   respond = function(argv)
     local out = forwards_out
-    if argv[#argv]:find('forwards toggle', 1, true) and #toggle_replies > 0 then out = table.remove(toggle_replies, 1) end
+    local remote = argv[#argv]
+    if remote:find('forwards toggle', 1, true) then
+      if #toggle_replies > 0 then out = table.remove(toggle_replies, 1) end
+      if query_takes then   -- cut off at the host's limit, or WSL's
+        local limit = tonumber(remote:match('^timeout (%d+) ')) or math.huge
+        for i, x in ipairs(argv) do if x == 'timeout' and argv[i - 1] == '--exec' then limit = math.min(limit, tonumber(argv[i + 1])) end end
+        if query_takes > limit then return false, '', '' end
+      end
+      if out:match('^closed') then host_holds = {} end
+    end
+    if remote:find('forwards close', 1, true) then
+      local id, answer = remote:match('forwards close ([%w%._%-]+)'), ''
+      if not id then host_holds = {}
+      elseif host_holds[id] then host_holds[id] = nil; answer = 'closed'
+      else
+        answer = 'none'
+        for other in pairs(host_holds) do if other:match('^[^.]*') == id:match('^[^.]*') then answer = 'held' end end
+      end
+      return forwards_ok, answer .. '\n', forwards_ok and '' or 'close failed'
+    end
     if argv[1] == 'wsl.exe' then
       if has_value(argv, 'check') then return master_ok, '', master_ok and ('Master running (pid=' .. master_pid .. ')') or 'no master' end
       if has_value(argv, 'forward') then
@@ -109,16 +143,23 @@ local function reset(forwards_out, forwards_ok, port_ok, route, distro)
       -- transcript here focused on check/query/forward/cancel/readiness.
       if argv[1] == 'wsl.exe' and has_value(argv, '-G') then return true, 'controlpath /home/you/.ssh/cm-tab\n', '' end
       table.insert(calls, argv)
+      local line = table.concat(argv, ' ')
+      for text, before in pairs(early) do
+        if line:find(text, 1, true) then early[text] = nil; before(); break end
+      end
       local ok, out, err = respond(argv)
       -- Another callback runs while this child is awaited: its result is
       -- already decided, as a child's output can be pending.
-      local line = table.concat(argv, ' ')
       for text, during in pairs(hooks) do
         if line:find(text, 1, true) then hooks[text] = nil; during(); break end
       end
       return ok, out, err
     end,
-    background_child_process = function(argv) background = argv end,
+    background_child_process = function(argv)
+      background = argv
+      local id = table.concat(argv, ' '):match('forwards hold [%w%- ]-%-%-id ([%w%._%-]+)')
+      if id then host_holds[id] = true end
+    end,
     procinfo = { get_info_for_pid = function(pid) process_reads = process_reads + 1; return procs[pid] end },
     open_with = function(url) table.insert(opened, url) end,
     mux = { all_windows = function()
@@ -162,23 +203,25 @@ local config = reset('viz\t21001\t/run/user/1001/viz/http.sock\thttp://127.0.0.1
 press(config)
 local query = calls[1]
 if not (query[1] == 'ssh' and has(query, 'BatchMode=yes') and has(query, 'ClearAllForwardings=yes')
-        and query[#query - 1] == 'devbox' and query[#query] == 'timeout 15 bash -lc "forwards toggle"') then
+        and query[#query - 1] == 'devbox' and query[#query] == 'timeout 90 bash -lc "forwards toggle"') then
   fail('forwards query: ' .. table.concat(query, ' '))
 end
 if not background then fail('no tunnel started') end
 if not (background[1] == 'cmd.exe' and has(background, '/s') and has(background, '/c')) then
   fail('tunnel not run through cmd /s /c: ' .. table.concat(background, ' '))
 end
+local hold_id = background[#background]:match("forwards hold %-%-id (w%.%d+%-%d+) viz other")
+if not hold_id then fail('the tunnel\'s hold has no id: ' .. background[#background]) end
 local expected_line = 'ssh -n -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15'
   .. ' -o ServerAliveCountMax=3 -L 127.0.0.1:21001:/run/user/1001/viz/http.sock'
-  .. " -L 127.0.0.1:21002:localhost:8080 devbox bash -lc 'forwards hold viz other' >NUL 2>&1"
+  .. " -L 127.0.0.1:21002:localhost:8080 devbox bash -lc 'forwards hold --id " .. hold_id .. " viz other' >NUL 2>&1"
 if #background ~= 5 or table.concat(background, '|') ~= 'cmd.exe|/d|/s|/c|' .. expected_line then
   fail('Windows background argv changed: ' .. table.concat(background, '|'))
 end
 local line = background[#background]
 for _, want in ipairs({ 'ssh -n -T ', 'ExitOnForwardFailure=yes', 'BatchMode=yes', 'ServerAliveInterval=15',
                         '-L 127.0.0.1:21001:/run/user/1001/viz/http.sock', '-L 127.0.0.1:21002:localhost:8080',
-                        " devbox bash -lc 'forwards hold viz other' >NUL 2>&1" }) do
+                        " viz other' >NUL 2>&1" }) do
   if not line:find(want, 1, true) then fail('tunnel lacks ' .. want .. ': ' .. line) end
 end
 if line:find('"', 1, true) or line:find('ClearAllForwardings', 1, true) then fail('tunnel command: ' .. line) end
@@ -266,7 +309,7 @@ config = reset(listing, true, true, 'wsl', 'Ubuntu'); press(config)
 if os.getenv('WEZTERM_SUPERVISOR_OUT') then
   local f = assert(io.open(os.getenv('WEZTERM_SUPERVISOR_OUT'), 'wb')); f:write(script); f:close()
 end
-for _, text in ipairs { 'forwards hold --shared viz other', 'trap cleanup EXIT', "'cancel'", 'forwards close', 'ClearAllForwardings=yes', '>/dev/null 2>&1' } do
+for _, text in ipairs { 'forwards hold --shared --id m73.', ' viz other', 'trap cleanup EXIT', "'cancel'", 'forwards close m73.', 'ClearAllForwardings=yes', '>/dev/null 2>&1' } do
   if not script:find(text, 1, true) then fail('hold supervisor lacks ' .. text) end
 end
 if calls[#calls][1] ~= 'powershell.exe' then fail('no Windows localhost readiness check') end
@@ -346,7 +389,7 @@ if #opened ~= 0 or not toasts[1]:find('not forwarded', 1, true) then fail('repla
 -- a minute after it closes (a reconnect grace), and never for a tab still
 -- open, a tab that comes back within the minute, another host, or forwards
 -- never opened.
-local GRACE, BUSY = 61, 361
+local GRACE, BUSY = 61, 421
 local function tab(id, argv)
   local t = { argv = argv }
   t.pane_id = function() return id end
@@ -591,6 +634,39 @@ for _, r in ipairs { 'windows', 'wsl' } do
   if not reopened_at then fail(r .. ': the toggle did not run') end
   survives('a stale toggle', reopened_at)
 
+  -- A close names the hold it ends. An old close that reaches the host only
+  -- after a newer opening (past BUSY seconds, Ctrl+Alt+P's close, then an
+  -- opening) leaves that opening's hold, and in WSL its forwards, alone.
+  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  reopened_at = nil
+  early['forwards close'] = function()
+    clock = clock + BUSY
+    pane_id, pane_argv = 9, on('devbox')
+    toggle_replies = { 'closed\n' }; press(config); press(config)
+    reopened_at = #calls
+  end
+  tick(GRACE)
+  if not reopened_at then fail(r .. ': the close did not run') end
+  local new_id = (GLOBAL.forward_holds or {}).devbox
+  if not (new_id and host_holds[new_id]) then fail(r .. ': an old close ended the newer opening\'s hold') end
+  survives('an old close', reopened_at)
+
+  -- The query starts what the tools serve: viz's slowest start that still
+  -- succeeds opens (a ninth ping, too); one past the query's limit is cut off
+  -- and releases the host.
+  for _, takes in ipairs { 17, viz_budget + 10 } do
+    fresh(); query_takes = takes
+    pane_id, pane_argv = 1, on('devbox'); press(config)
+    query_takes = nil
+    if not (GLOBAL.forwarded_ports or {}).devbox then fail(r .. ': a forwards query taking ' .. takes .. ' s did not open') end
+  end
+  fresh(); query_takes = 200; calls, toasts = {}, {}
+  pane_id, pane_argv = 1, on('devbox'); press(config)
+  query_takes = nil
+  if (GLOBAL.forwarded_ports or {}).devbox or (GLOBAL.forward_busy and GLOBAL.forward_busy.devbox) then
+    fail(r .. ': a query past its limit opened or kept the host')
+  end
+
   -- WSL: a stale readiness check (old master 73) returning after a newer
   -- opening on master 74 records and clears nothing.
   if r == 'wsl' then
@@ -637,11 +713,13 @@ for _, r in ipairs { 'windows', 'wsl' } do
     if a[1] == 'wsl.exe' then
       local at
       for i, x in ipairs(a) do if x == '--exec' then at = i end end
-      if not (at and a[at + 1] == 'timeout' and a[at + 2] == '20') then fail('wsl: a child without its limit: ' .. line) end
+      local want = a[#a]:find('forwards toggle', 1, true) and '95' or '20'
+      if not (at and a[at + 1] == 'timeout' and a[at + 2] == want) then fail('wsl: a child without its limit: ' .. line) end
     elseif a[1] == 'ssh' and not (has(a, 'ConnectTimeout=10') and has(a, 'ServerAliveInterval=15') and has(a, 'ServerAliveCountMax=3')) then
       fail('windows: an ssh without its limits: ' .. line)
     end
-    if a[#a]:find('forwards', 1, true) and not a[#a]:find('^timeout 15 ') then fail(r .. ': a host command without its limit: ' .. a[#a]) end
+    local limit = a[#a]:find('forwards toggle', 1, true) and '^timeout 90 ' or '^timeout 15 '
+    if a[#a]:find('forwards', 1, true) and not a[#a]:find(limit) then fail(r .. ': a host command without its limit: ' .. a[#a]) end
   end
 
   -- While one host's close waits on the host, another host's tab comes back:
@@ -671,7 +749,7 @@ if GLOBAL.forwarded_ports.devbox or GLOBAL.shared_forwards.devbox then fail('wsl
 EOF
 
 "$NVIM_BIN" --headless --clean -l "$driver" "${WEZTERM_TEST_CONFIG:-$ROOT/configs/wezterm.lua}" "$TEST_ROOT/supervisor.sh" \
-  "$TEST_ROOT/supervisor-user.sh"
+  "$TEST_ROOT/supervisor-user.sh" "$ROOT/lib/viz/access.py"
 # Execute the generated supervisor against a fake SSH master. A replacement
 # master must never lose its forwards when the old hold finishes.
 mkdir "$TEST_ROOT/bin"
@@ -680,11 +758,26 @@ cat > "$TEST_ROOT/bin/ssh" <<'EOF'
 printf '%s\n' "$*" >> "$SHIM_LOG"
 for arg do
   case "$arg" in
-    check) printf 'Master running (pid=%s)\n' "$SHIM_PID" >&2; exit 0 ;;
+    check)   # SHIM_NEWER: meanwhile a newer opening on this master closed the hold and started its own
+      [ -z "${SHIM_NEWER:-}" ] || echo "$SHIM_NEWER" > "$SHIM_HOLDS"
+      printf 'Master running (pid=%s)\n' "$SHIM_PID" >&2; exit 0 ;;
     cancel) exit 0 ;;
   esac
 done
-case "$*" in *'forwards hold'*) [ -z "${SHIM_HOLD:-}" ] || exec sleep "$SHIM_HOLD" ;; esac
+# The host's holds (bin/forwards), one id a line in SHIM_HOLDS when set.
+holds="${SHIM_HOLDS:-/dev/null}"
+case "$*" in
+  *'forwards close '*)
+    id="${*##*forwards close }"; id="${id%%\"*}"
+    if grep -qx "$id" "$holds"; then grep -vx "$id" "$holds" > "$holds.new" || :; mv "$holds.new" "$holds"; echo closed
+    elif grep -q "^${id%%.*}\\." "$holds"; then echo held
+    else echo none; fi
+    exit 0 ;;
+  *'forwards close'*) [ -z "${SHIM_HOLDS:-}" ] || : > "$SHIM_HOLDS"; exit 0 ;;
+  *'forwards hold'*)
+    id="${*##*--id }"; [ -z "${SHIM_HOLDS:-}" ] || echo "${id%% *}" >> "$SHIM_HOLDS"
+    [ -z "${SHIM_HOLD:-}" ] || exec sleep "$SHIM_HOLD" ;;
+esac
 exit 0
 EOF
 chmod +x "$TEST_ROOT/bin/ssh"
@@ -789,6 +882,27 @@ kill -0 "$supervisor" 2>/dev/null || { echo 'FAIL: opened from user@host, the wa
 rm -rf "$TEST_ROOT/proc/120"
 ended 5 || { kill "$supervisor"; echo 'FAIL: user@host hold outlived its last client' >&2; exit 1; }
 closed || { echo "FAIL: user@host: not closed: $(cat "$TEST_ROOT/watch.log")" >&2; exit 1; }
+# A newer opening on the same master while an old hold's cleanup waits (here
+# its master check: the newer Ctrl+Alt+P closed the old hold and started its
+# own): the cleanup closes only its own hold and cancels nothing, whether the
+# hold ended by itself or the watch ended it.
+newer() {   # newer SCRIPT [SHIM_HOLD]: run the cleanup race, then check the newer hold
+  : > "$TEST_ROOT/watch.log"; : > "$TEST_ROOT/holds"
+  PATH="$TEST_ROOT/bin:$PATH" SHIM_LOG="$TEST_ROOT/watch.log" SHIM_PID=73 SHIM_HOLD="${2:-}" \
+    SHIM_HOLDS="$TEST_ROOT/holds" SHIM_NEWER=m73.9999-9 sh "$TEST_ROOT/$1" & supervisor=$!
+  ended 5 || { kill "$supervisor"; echo "FAIL: $1: the supervisor did not end" >&2; exit 1; }
+  ! grep -q ' -O cancel ' "$TEST_ROOT/watch.log" || { echo "FAIL: $1: cleanup cancelled a newer opening's forwards" >&2; exit 1; }
+  grep -qx m73.9999-9 "$TEST_ROOT/holds" || { echo "FAIL: $1: cleanup ended a newer opening's hold" >&2; exit 1; }
+  grep -q 'forwards close m73\.' "$TEST_ROOT/watch.log" || { echo "FAIL: $1: cleanup did not close its hold by id" >&2; exit 1; }
+}
+newer supervisor.sh
+not_tabs; newer watch.sh 30
+# Its own hold still live at cleanup: closed by id, and its forwards cancelled.
+: > "$TEST_ROOT/watch.log"; : > "$TEST_ROOT/holds"; not_tabs
+PATH="$TEST_ROOT/bin:$PATH" SHIM_LOG="$TEST_ROOT/watch.log" SHIM_PID=73 SHIM_HOLD=30 SHIM_HOLDS="$TEST_ROOT/holds" \
+  sh "$TEST_ROOT/watch.sh" & supervisor=$!
+ended 5 || { kill "$supervisor"; echo 'FAIL: the watch did not end the hold' >&2; exit 1; }
+closed && [[ ! -s "$TEST_ROOT/holds" ]] || { echo "FAIL: its own hold: not closed by id: $(cat "$TEST_ROOT/watch.log")" >&2; exit 1; }
 if [[ "${WEZTERM_SKIP_MUTATIONS:-0}" != 1 ]]; then
   python3 "$ROOT/tests/lib/wezterm-forward-mutations.py" "$ROOT" "$TEST_ROOT"
 fi

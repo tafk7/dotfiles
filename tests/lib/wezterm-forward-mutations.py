@@ -85,7 +85,7 @@ mutations = [
     ),
     (
         "busy-bound",
-        source.replace("local BUSY_SECONDS = 360\n", "local BUSY_SECONDS = 60\n", 1),
+        source.replace("local BUSY_SECONDS = 420\n", "local BUSY_SECONDS = 60\n", 1),
         "a press a minute into a live close ran",
     ),
     (
@@ -109,12 +109,12 @@ mutations = [
     ),
     (
         "bound-host",
-        source.replace("command and ('timeout ' .. REMOTE_SECONDS .. ' ' .. command)", "command", 1),
+        source.replace("command and ('timeout ' .. seconds .. ' ' .. command)", "command", 1),
         "forwards query",
     ),
     (
         "bound-wsl",
-        source.replace("local argv = { 'timeout', tostring(LOCAL_SECONDS) }", "local argv = {}", 1),
+        source.replace("local argv = { 'timeout', tostring(seconds or LOCAL_SECONDS) }", "local argv = {}", 1),
         "a child without its limit",
     ),
     (
@@ -155,6 +155,21 @@ mutations = [
             1,
         ),
         "missed a remaining tab reported as wslhost.exe",
+    ),
+    (
+        "query-bound",
+        source.replace("local REMOTE_SECONDS, QUERY_SECONDS, LOCAL_MARGIN = 15, 90, 5", "local REMOTE_SECONDS, QUERY_SECONDS, LOCAL_MARGIN = 15, 15, 5", 1),
+        "forwards query",
+    ),
+    (
+        "close-by-id",
+        source.replace("closed, cancel, err = close_hold(host, id)", "closed, cancel, err = close_hold(host, nil)", 1),
+        "an old close ended the newer opening's hold",
+    ),
+    (
+        "supervisor-held",
+        source.replace('2>/dev/null)" in *closed|*none) \'', '2>/dev/null)" in *) \'', 1),
+        "cleanup cancelled a newer opening's forwards",
     ),
 ]
 for name, changed, expected in mutations:

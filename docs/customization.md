@@ -420,7 +420,9 @@ cancels its forwards, once no interactive `ssh` to the host has run in WSL
 for a minute. Closing WezTerm itself therefore closes them within about a
 minute, and so does leaving a tab at PowerShell for that long. scp's
 transfers and `ssh -O` commands don't count as interactive; another ssh
-command to the host, such as git's, does while it runs.
+command to the host, such as git's, does while it runs. Each opening's hold
+has an id, and these closes end only the hold they opened, so a late close
+leaves a newer opening's hold and forwards alone.
 
 Closing the last tab then starts the five-minute idle timer, as it does
 without forwards, once no other SSH clients remain. WSL2 may stop an idle
@@ -433,6 +435,14 @@ After closing WezTerm itself, close them with `forwards close` on the host
 or Ctrl+Alt+P in a new tab on that host. The close logs in with your key
 like the other tools; if that fails (the agent is locked, say), the toast
 says so and nothing retries: Ctrl+Alt+P in a tab on the host closes them.
+
+Two rare cases can still leave forwards closed that you just opened, or
+listed as open after they closed: in the Windows route, a host that answers
+but whose login takes longer than about seven minutes to start a command
+(an open or a close then outlives the time WezTerm waits for it), and a
+close crossing a new opening at the very moment both reach the host.
+Ctrl+Alt+P brings them back in step: if it reports them closed, press it
+again to open them.
 
 To return to Windows SSH, set `SSH_ROUTE = 'windows'`. The previous config
 copy from an update remains beside it as `.wezterm.lua.bak`.
