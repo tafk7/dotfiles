@@ -8,8 +8,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NVIM_BIN="$(command -v nvim 2>/dev/null || true)"
 [[ -n "$NVIM_BIN" ]] || { echo 'wezterm-forwards: skipped (nvim unavailable)'; exit 0; }
 
-driver="$(mktemp)"
-trap 'rm -f "$driver"' EXIT
+TEST_ROOT="$(mktemp -d)"
+driver="$TEST_ROOT/driver.lua"
+trap 'rm -rf "$TEST_ROOT"' EXIT
 cat > "$driver" <<'EOF'
 local config_path = arg[1]
 local calls, opened, toasts, background, pane_argv
@@ -88,6 +89,12 @@ end
 if not background then fail('no tunnel started') end
 if not (background[1] == 'cmd.exe' and has(background, '/s') and has(background, '/c')) then
   fail('tunnel not run through cmd /s /c: ' .. table.concat(background, ' '))
+end
+local expected_line = 'ssh -n -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15'
+  .. ' -o ServerAliveCountMax=3 -L 127.0.0.1:21001:/run/user/1001/viz/http.sock'
+  .. " -L 127.0.0.1:21002:localhost:8080 devbox bash -lc 'forwards hold viz other' >NUL 2>&1"
+if #background ~= 5 or table.concat(background, '|') ~= 'cmd.exe|/d|/s|/c|' .. expected_line then
+  fail('Windows background argv changed: ' .. table.concat(background, '|'))
 end
 local line = background[#background]
 for _, want in ipairs({ 'ssh -n -T ', 'ExitOnForwardFailure=yes', 'BatchMode=yes', 'ServerAliveInterval=15',
@@ -172,6 +179,7 @@ for i, spec in ipairs { '127.0.0.1:21001:/run/user/1001/viz/http.sock', '127.0.0
 end
 if not (background and background[1] == 'wsl.exe' and has(background, 'sh') and has(background, 'Ubuntu')) then fail('no WSL hold supervisor') end
 local script = background[#background]
+local f = assert(io.open(arg[2], 'wb')); f:write(script); f:close()
 if os.getenv('WEZTERM_SUPERVISOR_OUT') then
   local f = assert(io.open(os.getenv('WEZTERM_SUPERVISOR_OUT'), 'wb')); f:write(script); f:close()
 end
@@ -212,8 +220,12 @@ if not (#calls == 1 and not has(calls[1], '-d') and not background and #toasts =
     and toasts[1] == 'devbox: not connected; reconnect the tab') then fail('WSL disconnect handling') end
 master_ok = true
 
+local function has_remote_close()
+  for _, a in ipairs(calls) do if a[#a] == 'bash -lc "forwards close"' then return true end end
+end
 hold_ready = false
 press(reset(listing, true, true, 'wsl'))
+if not has_remote_close() then fail('failed hold left remote hold running') end
 if not toasts[1]:find('hold on devbox did not start', 1, true) or GLOBAL.shared_forwards.devbox then fail('failed shared hold not cleaned up') end
 hold_ready = true
 
@@ -225,6 +237,7 @@ add_fail_port = nil
 
 -- A listener WSL exposes but Windows cannot reach is cleaned up and rejected.
 press(reset(listing, true, false, 'wsl'))
+if not has_remote_close() then fail('unreachable listener left remote hold running') end
 if not toasts[1]:find('did not come up', 1, true) then fail('WSL localhost failure toast') end
 if not (has(calls[#calls - 2], 'cancel') and has(calls[#calls - 1], 'cancel')) then fail('WSL localhost failure cleanup') end
 if GLOBAL.forwarded_ports.devbox then fail('WSL unreachable ports allowed browser opens') end
@@ -241,5 +254,38 @@ viz_open('21001 /')
 if #opened ~= 0 or not toasts[1]:find('not forwarded', 1, true) then fail('replacement master inherited old forwards') end
 EOF
 
-"$NVIM_BIN" --headless --clean -l "$driver" "$ROOT/configs/wezterm.lua"
+"$NVIM_BIN" --headless --clean -l "$driver" "${WEZTERM_TEST_CONFIG:-$ROOT/configs/wezterm.lua}" "$TEST_ROOT/supervisor.sh"
+# Execute the generated supervisor against a fake SSH master. A replacement
+# master must never lose its forwards when the old hold finishes.
+mkdir "$TEST_ROOT/bin"
+cat > "$TEST_ROOT/bin/ssh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SHIM_LOG"
+for arg do
+  case "$arg" in
+    check) printf 'Master running (pid=%s)\n' "$SHIM_PID" >&2; exit 0 ;;
+    cancel) exit 0 ;;
+  esac
+done
+exit 0
+EOF
+chmod +x "$TEST_ROOT/bin/ssh"
+for pid in 74 73; do
+  shim_log="$TEST_ROOT/ssh-$pid.log"
+  PATH="$TEST_ROOT/bin:$PATH" SHIM_LOG="$shim_log" SHIM_PID="$pid" sh "$TEST_ROOT/supervisor.sh"
+  python3 - "$shim_log" "$pid" <<'PY_CHECK'
+from pathlib import Path
+import sys
+calls = Path(sys.argv[1]).read_text().splitlines()
+checks = [line for line in calls if ' -O check ' in line]
+cancels = [line for line in calls if ' -O cancel ' in line]
+if sys.argv[2] == '73':
+    assert len(checks) == 1 and len(cancels) == 2, ('same master supervisor missed cleanup', calls)
+else:
+    assert len(checks) == 1 and len(cancels) == 0, ('replacement master supervisor canceled forwards', calls)
+PY_CHECK
+done
+if [[ "${WEZTERM_SKIP_MUTATIONS:-0}" != 1 ]]; then
+  python3 "$ROOT/tests/lib/wezterm-forward-mutations.py" "$ROOT" "$TEST_ROOT"
+fi
 echo 'wezterm-forwards: ok'
