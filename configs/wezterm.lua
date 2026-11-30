@@ -4,6 +4,18 @@
 -- WezTerm owns top-level tabs, the Windows clipboard, and presentation.
 -- Tmux owns remote sessions, windows, panes, layouts, and scrollback.
 
+local SSH_ROUTE = 'windows' -- 'windows': key login; 'wsl': share the tab's login
+local SSH_WSL_DISTRO = nil -- nil: WSL's default distribution (see docs/customization.md)
+local PASTE_FALLBACK_HOST = nil -- e.g. 'dev', when the foreground host cannot be read
+local DL_DEST = nil -- nil: %USERPROFILE%\Downloads
+local UP_SOURCE = nil -- nil: %USERPROFILE%\Downloads, for bare names and the picker
+
+-- Preserve these settings when updating from a host's generic config.
+local MACHINE_SETTINGS = {
+  { 'SSH_ROUTE', SSH_ROUTE }, { 'SSH_WSL_DISTRO', SSH_WSL_DISTRO },
+  { 'PASTE_FALLBACK_HOST', PASTE_FALLBACK_HOST }, { 'DL_DEST', DL_DEST }, { 'UP_SOURCE', UP_SOURCE },
+}
+
 local wezterm = require 'wezterm'
 local act = wezterm.action
 
@@ -12,8 +24,143 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'b77f26eccd08'
+local CONFIG_REVISION = '40b4956f2ddd'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
+if SSH_ROUTE == 'wsl' then
+  local wslenv = os.getenv('WSLENV') or ''
+  local found = false
+  for entry in wslenv:gmatch('[^:]+') do
+    found = found or entry:match('^[^/]+') == 'LC_TAFK_WEZTERM'
+  end
+  config.set_environment_variables.WSLENV = found and wslenv
+    or (wslenv == '' and 'LC_TAFK_WEZTERM' or wslenv .. ':LC_TAFK_WEZTERM')
+elseif SSH_ROUTE ~= 'windows' then
+  error("SSH_ROUTE must be 'windows' or 'wsl'")
+end
+
+-- All SSH tools use this transport. ProxyCommand=false prevents a mux client
+-- from falling back to a new login if the master dies after the readiness check.
+local function wsl_argv(args)
+  local argv = { 'wsl.exe' }
+  if SSH_WSL_DISTRO then
+    table.insert(argv, '-d'); table.insert(argv, SSH_WSL_DISTRO)
+  end
+  table.insert(argv, '--exec')
+  for _, arg in ipairs(args) do table.insert(argv, arg) end
+  return argv
+end
+
+local control_paths = {}
+local function transport_argv(tool, opts, host)
+  local argv = { tool }
+  if SSH_ROUTE == 'wsl' then
+    for _, arg in ipairs { '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ProxyCommand=false' } do
+      table.insert(argv, arg)
+    end
+    -- %C includes ProxyJump. Pin the tab's expanded socket path before
+    -- disabling the fallback proxy, which would otherwise change that hash.
+    if control_paths[host] then
+      table.insert(argv, '-o'); table.insert(argv, 'ControlPath=' .. control_paths[host])
+    end
+  end
+  for _, arg in ipairs(opts or {}) do table.insert(argv, arg) end
+  return argv
+end
+
+local function ssh_argv(host, opts, command)
+  local argv = transport_argv('ssh', opts or { '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes' }, host)
+  table.insert(argv, host)
+  if command then table.insert(argv, command) end
+  return argv
+end
+
+local function host_ssh(host, opts, command)
+  local argv = ssh_argv(host, opts, command)
+  return wezterm.run_child_process(SSH_ROUTE == 'wsl' and wsl_argv(argv) or argv)
+end
+
+local function host_ready(window, host)
+  if SSH_ROUTE ~= 'wsl' then return true end
+  if not control_paths[host] then
+    local config_ok, out = wezterm.run_child_process(wsl_argv { 'ssh', '-G', host })
+    local path = config_ok and ('\n' .. (out or '')):match('\ncontrolpath ([^\r\n]+)')
+    if path and path ~= 'none' then control_paths[host] = path end
+  end
+  local ok, _, err = host_ssh(host, { '-O', 'check' })
+  local pid = ok and (err or ''):match('%(pid=(%d+)%)')
+  wezterm.GLOBAL.ssh_masters = wezterm.GLOBAL.ssh_masters or {}
+  local previous = wezterm.GLOBAL.ssh_masters[host]
+  wezterm.GLOBAL.ssh_masters[host] = pid
+  if ok and (not previous or previous == pid) then return true end
+  -- A new master must not inherit the previous connection's browser allowlist.
+  if wezterm.GLOBAL.forwarded_ports then wezterm.GLOBAL.forwarded_ports[host] = nil end
+  if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
+  if ok then return true end
+  window:toast_notification('SSH', host .. ': not connected; reconnect the tab', nil, 5000)
+  return false
+end
+
+local function wsl_path(path)
+  local ok, out, err = wezterm.run_child_process(wsl_argv { 'wslpath', '-a', '-u', path })
+  out = (out or ''):gsub('[\r\n]+$', '')
+  if not ok or out:sub(1, 1) ~= '/' or out:find('[\r\n%z]') then
+    return nil, 'WSL path conversion failed: ' .. (err or ''):gsub('%s+$', '')
+  end
+  return out
+end
+
+local function host_scp(src, dst)
+  local remote = src:find(':', 1, true) and not src:match('^%a:[/\\]') and src or dst
+  local host = remote:match('^([^%[]*%b[]):') or remote:match('^([^:]+):')
+  if SSH_ROUTE == 'wsl' then
+    local err
+    -- A Windows drive path is local; the other argument names the SSH host.
+    if src:find(':', 1, true) and not src:match('^%a:[/\\]') then dst, err = wsl_path(dst)
+    else src, err = wsl_path(src) end
+    if err then return false, '', err end
+  end
+  local argv = transport_argv('scp', { '-q', '-o', 'BatchMode=yes' }, host)
+  table.insert(argv, src); table.insert(argv, dst)
+  return wezterm.run_child_process(SSH_ROUTE == 'wsl' and wsl_argv(argv) or argv)
+end
+
+local function shell_quote(value) return "'" .. value:gsub("'", "'\\''") .. "'" end
+
+-- A shared hold is a channel on the master. When it ends (including a remote
+-- `forwards close`), its supervisor cancels exactly the forwards it added.
+local function host_ssh_background(host, opts, command, forwards)
+  local argv = ssh_argv(host, opts, command)
+  if SSH_ROUTE == 'windows' then
+    return wezterm.background_child_process {
+      'cmd.exe', '/d', '/s', '/c', table.concat(argv, ' ') .. ' >NUL 2>&1',
+    }
+  end
+  local cleanup = {}
+  for _, f in ipairs(forwards) do
+    local cancel = ssh_argv(host, { '-O', 'cancel', '-L', f })
+    for i, arg in ipairs(cancel) do cancel[i] = shell_quote(arg) end
+    table.insert(cleanup, table.concat(cancel, ' ') .. ' || :')
+  end
+  local expected = (wezterm.GLOBAL.ssh_masters or {})[host]
+  local cancel_script = table.concat(cleanup, '; ')
+  local close = ssh_argv(host, nil, 'bash -lc "forwards close"')
+  for i, arg in ipairs(close) do close[i] = shell_quote(arg) end
+  -- Closing a mux client can leave its remote command alive until it next
+  -- writes. On a supervisor signal, explicitly close the hold before cancel.
+  cancel_script = 'if [ -n "$client" ]; then ' .. table.concat(close, ' ') .. ' || :; fi; ' .. cancel_script
+  if expected then
+    local check = ssh_argv(host, { '-O', 'check' })
+    for i, arg in ipairs(check) do check[i] = shell_quote(arg) end
+    cancel_script = 'case "$(' .. table.concat(check, ' ') .. ' 2>&1)" in *"(pid=' .. expected .. ')"*) '
+      .. cancel_script .. ' ;; esac'
+  end
+  for i, arg in ipairs(argv) do argv[i] = shell_quote(arg) end
+  local script = 'exec >/dev/null 2>&1\nclient=\n'
+    .. 'cleanup() { [ -z "$client" ] || kill "$client" 2>/dev/null; ' .. cancel_script .. '; }\n'
+    .. "trap cleanup EXIT\ntrap 'exit 0' HUP INT TERM\n"
+    .. table.concat(argv, ' ') .. ' &\nclient=$!\nwait "$client"\nstatus=$?\nclient=\nexit "$status"'
+  wezterm.background_child_process(wsl_argv { 'sh', '-c', script })
+end
 
 -- ---------------------------------------------------------------------------
 -- Rendering and terminal behavior
@@ -27,6 +174,9 @@ config.default_prog = { 'powershell.exe', '-NoLogo' } -- instead of cmd.exe
 config.launch_menu = {
   { label = 'PowerShell', args = { 'powershell.exe', '-NoLogo' } },
 }
+if SSH_ROUTE == 'wsl' then
+  table.insert(config.launch_menu, { label = 'SSH through WSL (dev)', args = wsl_argv { 'ssh', 'dev' } })
+end
 config.automatically_reload_config = true
 config.scrollback_lines = 5000 -- tmux keeps the long 50k-line history
 config.enable_scroll_bar = false
@@ -61,7 +211,6 @@ config.bypass_mouse_reporting_modifiers = 'SHIFT'
 -- tab's foreground `ssh` command line; PASTE_FALLBACK_HOST covers tabs where
 -- that fails. Uploads run with BatchMode, so plain `ssh <host>` must already
 -- authenticate without a prompt.
-local PASTE_FALLBACK_HOST = nil -- e.g. 'moonspawn'
 local PASTE_REMOTE_DIR = '.cache/wezterm-paste' -- relative to remote $HOME
 local PASTE_KEEP_DAYS = 7
 
@@ -73,11 +222,22 @@ local function ssh_host_of(pane)
   if not info or not info.argv then
     return nil
   end
-  local name = (info.name or ''):lower()
-  if name ~= 'ssh.exe' and name ~= 'ssh' then
-    return nil
-  end
+  local name = (info.name or ''):lower():match('[^/\\]+$')
   local argv, i = info.argv, 2
+  if name == 'wsl.exe' or name == 'wsl' then
+    while i <= #argv do
+      local arg = argv[i]
+      if arg == '-d' or arg == '--distribution' or arg == '-u' or arg == '--user' or arg == '--cd' then
+        i = i + 2
+      elseif arg == '-e' or arg == '--exec' or arg == '--' or arg:match('^%-%-distribution=')
+          or arg:match('^%-%-user=') or arg:match('^%-%-cd=') then
+        i = i + 1
+      else break end
+    end
+    name = (argv[i] or ''):lower():match('[^/\\]+$')
+    i = i + 1
+  end
+  if name ~= 'ssh.exe' and name ~= 'ssh' then return nil end
   while i <= #argv do
     local arg = argv[i]
     if arg == '--' then
@@ -110,6 +270,7 @@ local function paste_clipboard_image(window, pane)
   if not host then
     return fail('No SSH host for this tab (set PASTE_FALLBACK_HOST).')
   end
+  if not host_ready(window, host) then return end
 
   local name = os.date('clip-%Y%m%d-%H%M%S-') .. math.random(1000, 9999) .. '.png'
   local local_path = os.getenv('TEMP') .. '\\' .. name
@@ -128,25 +289,23 @@ local function paste_clipboard_image(window, pane)
   -- Private upload dir; prune old pastes; print the absolute path to paste.
   -- ClearAllForwardings: forwards in the ssh config belong to the tab's
   -- session, not to this command (scp clears forwards by itself).
-  local ok, remote_dir, err = wezterm.run_child_process {
-    'ssh', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', host,
+  local ok, remote_dir, err = host_ssh(host, nil,
     string.format(
       'umask 077 && mkdir -p %s && find %s -type f -mtime +%d -delete && cd %s && pwd',
       PASTE_REMOTE_DIR, PASTE_REMOTE_DIR, PASTE_KEEP_DAYS, PASTE_REMOTE_DIR
-    ),
-  }
+    )
+  )
   remote_dir = (remote_dir or ''):gsub('%s+$', '')
   if ok and remote_dir ~= '' then
     local remote_path = remote_dir .. '/' .. name
-    ok, _, err = wezterm.run_child_process {
-      'scp', '-q', '-o', 'BatchMode=yes', local_path, host .. ':' .. remote_path,
-    }
+    ok, _, err = host_scp(local_path, host .. ':' .. remote_path)
     if ok then
       pane:paste(remote_path)
     end
   end
   os.remove(local_path)
   if not ok then
+    if not host_ready(window, host) then return end
     fail('Upload to ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''))
   end
 end
@@ -161,7 +320,6 @@ end
 -- that staging folder is fetched from, so output that sets the variable can't
 -- reach any other file. Like the image paste, plain `ssh <host>` must
 -- authenticate without a prompt.
-local DL_DEST = nil -- nil: %USERPROFILE%\Downloads
 local DL_REMOTE_DIR = '.cache/dl' -- relative to remote $HOME; bin/dl's STAGE_REL
 
 local function staged_name(value)
@@ -191,9 +349,7 @@ local function free_path(dir, name)
 end
 
 local function scp_staged(host, staged, dest)
-  return wezterm.run_child_process {
-    'scp', '-q', '-o', 'BatchMode=yes', host .. ':' .. DL_REMOTE_DIR .. '/' .. staged, dest,
-  }
+  return host_scp(host .. ':' .. DL_REMOTE_DIR .. '/' .. staged, dest)
 end
 
 local function download_staged(window, pane, value)
@@ -205,11 +361,13 @@ local function download_staged(window, pane, value)
   if not host then
     return window:toast_notification('dl', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 5000)
   end
+  if not host_ready(window, host) then return end
   local dest = free_path(DL_DEST or (os.getenv('USERPROFILE') .. '\\Downloads'), name)
   local ok, _, err = scp_staged(host, staged, dest)
   if ok then
     window:toast_notification('dl', 'Saved ' .. dest, nil, 5000)
   else
+    if not host_ready(window, host) then return end
     window:toast_notification('dl', 'Download from ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''), nil, 8000)
   end
 end
@@ -232,6 +390,19 @@ local function fetch_config(host, staged)
   end
   local revision = text:match("\nlocal CONFIG_REVISION = '(%x+)'\n")
   if revision then
+    for _, setting in ipairs(MACHINE_SETTINGS) do
+      local value = setting[2] == nil and 'nil' or string.format('%q', setting[2])
+      text = text:gsub('(\nlocal ' .. setting[1] .. ' = )[^\r\n]+', function(prefix)
+        return prefix .. value
+      end, 1)
+    end
+    local dest = io.open(new, 'wb')
+    local written = dest and dest:write(text)
+    local closed = dest and dest:close()
+    if not written or not closed then
+      os.remove(new)
+      return nil, 'Could not keep the machine settings in ' .. new .. '; kept the current config.'
+    end
     return new, revision
   end
   os.remove(new)
@@ -263,6 +434,7 @@ local function install_config(window, pane, host, staged, ask)
   end
   local new, revision = fetch_config(host, staged)
   if not new then
+    if not host_ready(window, host) then return end
     return say(revision)
   end
   if revision == CONFIG_REVISION then
@@ -303,6 +475,7 @@ local function offer_config(window, pane, value)
   if not host then
     return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
   end
+  if not host_ready(window, host) then return end
   install_config(window, pane, host, staged, true)
 end
 
@@ -313,12 +486,12 @@ local function update_config_from_host(window, pane)
   if not host then
     return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
   end
-  local ok, out, err = wezterm.run_child_process {
-    'ssh', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', host, 'bash -lc "dl --wezterm-config"',
-  }
+  if not host_ready(window, host) then return end
+  local ok, out, err = host_ssh(host, nil, 'bash -lc "dl --wezterm-config"')
   -- A login shell may print first; the staged name is the last line.
   local staged = staged_name((out or ''):match('([^\r\n]+)[\r\n]*$'))
   if not ok or not staged then
+    if not host_ready(window, host) then return end
     return window:toast_notification('WezTerm config',
       'Could not stage it on ' .. host .. ': ' .. (err or ''):gsub('%s+$', ''), nil, 8000)
   end
@@ -335,7 +508,6 @@ end
 -- leaves this computer unless you confirm the file shown, or pick one. Then
 -- this scps it into the slot, and last a .status file (ok, cancel or
 -- "fail: why") that up waits for before moving the file to DEST.
-local UP_SOURCE = nil -- nil: %USERPROFILE%\Downloads, for bare names and the picker
 local UP_REMOTE_DIR = '.cache/up' -- relative to remote $HOME; bin/dl's UP_REL
 
 local function up_source_dir()
@@ -395,10 +567,9 @@ local function up_status(host, id, text)
   end
   f:write(text)
   f:close()
-  wezterm.run_child_process {
-    'scp', '-q', '-o', 'BatchMode=yes', tmp, host .. ':' .. UP_REMOTE_DIR .. '/' .. id .. '/.status',
-  }
+  local ok = host_scp(tmp, host .. ':' .. UP_REMOTE_DIR .. '/' .. id .. '/.status')
   os.remove(tmp)
+  return ok
 end
 
 -- Up to 200 file names in DIR, newest first.
@@ -428,24 +599,26 @@ local function upload_requested(window, pane, value)
   if not host then
     return say('No SSH host for this tab (set PASTE_FALLBACK_HOST); up times out.')
   end
+  if not host_ready(window, host) then return end
   dest = dest:gsub('%c', ''):sub(1, 200)
   local function fail(why)
+    if not host_ready(window, host) then return end
     up_status(host, id, 'fail: ' .. why)
     say(why)
   end
   local function send(path)
+    if not host_ready(window, host) then return end
     local name = (path:match('([^\\]+)$') or ''):gsub('[^%w%._%-]', '_'):gsub('%.+$', '')
-    local ok, _, err = wezterm.run_child_process {
-      'scp', '-q', '-o', 'BatchMode=yes', path,
-      host .. ':' .. UP_REMOTE_DIR .. '/' .. id .. '/' .. (name ~= '' and name or 'file'),
-    }
+    local ok, _, err = host_scp(path,
+      host .. ':' .. UP_REMOTE_DIR .. '/' .. id .. '/' .. (name ~= '' and name or 'file'))
     if not ok then
       return fail('Upload to ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''))
     end
-    up_status(host, id, 'ok')
+    if not up_status(host, id, 'ok') and not host_ready(window, host) then return end
     say('Sent ' .. path .. ' to ' .. dest)
   end
   local function cancel()
+    if not host_ready(window, host) then return end
     up_status(host, id, 'cancel')
   end
 
@@ -529,13 +702,18 @@ local function forward_shell_tools(window, pane)
   if not host:match('^[%w%.%-_@]+$') then
     return fail('Unexpected characters in the SSH host: ' .. host)
   end
+  if not host_ready(window, host) then return end
 
   -- A login shell puts the dotfiles' bin on PATH. toggle closes open forwards
   -- and prints "closed", or lists them.
-  local ok, out, err = wezterm.run_child_process {
-    'ssh', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', host, 'bash -lc "forwards toggle"',
-  }
+  local ok, out, err = host_ssh(host, nil, 'bash -lc "forwards toggle"')
   if ok and (out or ''):match('^closed') then
+    if SSH_ROUTE == 'wsl' then
+      for _, spec in ipairs((wezterm.GLOBAL.shared_forwards or {})[host] or {}) do
+        host_ssh(host, { '-O', 'cancel', '-L', spec })
+      end
+      if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
+    end
     forwarded_ports()[host] = nil
     return window:toast_notification('Forward ports', host .. ': closed', nil, 3000)
   end
@@ -547,24 +725,54 @@ local function forward_shell_tools(window, pane)
     end
   end
   if #forwards == 0 then
+    if not host_ready(window, host) then return end
     return fail('No forwards from ' .. host .. ': ' .. (err or ''):gsub('%s+$', ''))
   end
 
-  local tunnel = {
-    'ssh', '-n', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
+  local tunnel_opts = {
+    '-n', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
     '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
   }
-  local ports, names, held = {}, {}, {}
+  local ports, names, held, specs = {}, {}, {}, {}
   for _, f in ipairs(forwards) do
-    table.insert(tunnel, '-L 127.0.0.1:' .. f.port .. ':' .. f.target)
+    local spec = '127.0.0.1:' .. f.port .. ':' .. f.target
+    table.insert(tunnel_opts, '-L'); table.insert(tunnel_opts, spec)
+    table.insert(specs, spec)
     table.insert(ports, f.port)
     table.insert(names, f.name .. ' ' .. f.port)
     table.insert(held, f.name)
   end
   -- ssh joins the words after the host into the remote command. No double
   -- quotes: Windows quotes this argument for cmd.exe in a way cmd doesn't read.
-  table.insert(tunnel, host .. " bash -lc 'forwards hold " .. table.concat(held, ' ') .. "' >NUL 2>&1")
-  wezterm.background_child_process { 'cmd.exe', '/d', '/s', '/c', table.concat(tunnel, ' ') }
+  if SSH_ROUTE == 'wsl' then
+    local added = {}
+    for _, spec in ipairs(specs) do
+      local added_ok, _, add_err = host_ssh(host, { '-O', 'forward', '-L', spec })
+      if not added_ok then
+        for _, previous in ipairs(added) do host_ssh(host, { '-O', 'cancel', '-L', previous }) end
+        if not host_ready(window, host) then return end
+        return fail('Could not forward ports on ' .. host .. ': ' .. (add_err or ''):gsub('%s+$', ''))
+      end
+      table.insert(added, spec)
+    end
+    wezterm.GLOBAL.shared_forwards = wezterm.GLOBAL.shared_forwards or {}
+    wezterm.GLOBAL.shared_forwards[host] = specs
+    host_ssh_background(host, { '-n', '-T', '-o', 'ClearAllForwardings=yes' },
+      "bash -lc 'forwards hold --shared " .. table.concat(held, ' ') .. "'", specs)
+    -- The listener is bound before the background WSL process starts. Wait
+    -- for its hold too, so a failed hold cannot be reported as an open tunnel.
+    local hold_ok = host_ssh(host, nil,
+      "bash -lc 'for i in {1..40}; do forwards status >/dev/null && exit 0; sleep 0.2; done; exit 1'")
+    if not hold_ok then
+      host_ssh(host, nil, 'bash -lc "forwards close"')
+      for _, spec in ipairs(specs) do host_ssh(host, { '-O', 'cancel', '-L', spec }) end
+      wezterm.GLOBAL.shared_forwards[host] = nil
+      if not host_ready(window, host) then return end
+      return fail('The forward hold on ' .. host .. ' did not start.')
+    end
+  else
+    host_ssh_background(host, tunnel_opts, "bash -lc 'forwards hold " .. table.concat(held, ' ') .. "'")
+  end
 
   -- Report once every port answers.
   local wait = table.concat({
@@ -576,6 +784,12 @@ local function forward_shell_tools(window, pane)
     'Start-Sleep -Milliseconds 200 } }',
   }, '; ')
   if not wezterm.run_child_process { 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', wait } then
+    if SSH_ROUTE == 'wsl' then
+      host_ssh(host, nil, 'bash -lc "forwards close"')
+      for _, spec in ipairs(specs) do host_ssh(host, { '-O', 'cancel', '-L', spec }) end
+      wezterm.GLOBAL.shared_forwards[host] = nil
+    end
+    if not host_ready(window, host) then return end
     return fail('The tunnel to ' .. host .. ' did not come up within ' .. FORWARD_WAIT_SECONDS .. ' s.')
   end
   forwarded_ports()[host] = ports
@@ -605,7 +819,13 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
     port = nil
   end
   local known = false
-  for _, ports in pairs(forwarded_ports()) do
+  local candidates = forwarded_ports()
+  if SSH_ROUTE == 'wsl' and port then
+    local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+    if host and not host_ready(window, host) then return end
+    candidates = host and { forwarded_ports()[host] or {} } or {}
+  end
+  for _, ports in pairs(candidates) do
     for _, p in ipairs(ports) do
       known = known or p == port
     end

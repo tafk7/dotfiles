@@ -14,8 +14,10 @@ cat > "$driver" <<'EOF'
 local config_path = arg[1]
 local calls, opened, toasts, background
 local handlers, GLOBAL = {}, {}   -- GLOBAL outlives config reloads, as in WezTerm
+local master_ok, master_pid, add_fail_port, hold_ready = true, '73', nil, true
+local function has_value(list, value) for _, v in ipairs(list) do if v == value then return true end end return false end
 
-local function reset(forwards_out, forwards_ok, port_ok)
+local function reset(forwards_out, forwards_ok, port_ok, route, distro)
   calls, opened, toasts, background = {}, {}, {}, nil
   package.loaded.wezterm = {
     GLOBAL = GLOBAL,
@@ -26,7 +28,19 @@ local function reset(forwards_out, forwards_ok, port_ok)
     action_callback = function(fn) return { callback = fn } end,
     on = function(event, fn) handlers[event] = fn end,
     run_child_process = function(argv)
+      -- Config resolution is covered by wezterm-ssh; keep the operation
+      -- transcript here focused on check/query/forward/cancel/readiness.
+      if argv[1] == 'wsl.exe' and has_value(argv, '-G') then return true, 'controlpath /home/you/.ssh/cm-tab\n', '' end
       table.insert(calls, argv)
+      if argv[1] == 'wsl.exe' then
+        if has_value(argv, 'check') then return master_ok, '', master_ok and ('Master running (pid=' .. master_pid .. ')') or 'no master' end
+        if has_value(argv, 'forward') then
+          return not (add_fail_port and table.concat(argv, ' '):find(add_fail_port, 1, true)), '', 'bind failed'
+        end
+        if has_value(argv, 'cancel') then return true, '', '' end
+        if argv[#argv]:find('forwards status', 1, true) then return hold_ready, '', '' end
+        return forwards_ok, forwards_out, forwards_ok and '' or 'viz forward failed'
+      end
       if argv[1] == 'ssh' then return forwards_ok, forwards_out, forwards_ok and '' or 'viz forward failed' end
       if argv[1] == 'powershell.exe' then return port_ok, '', '' end
       return false, '', 'unexpected'
@@ -34,6 +48,12 @@ local function reset(forwards_out, forwards_ok, port_ok)
     background_child_process = function(argv) background = argv end,
     open_with = function(url) table.insert(opened, url) end,
   }
+  if route == 'wsl' then
+    local f = assert(io.open(config_path, 'rb')); local source = f:read('*a'); f:close()
+    source = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = 'wsl'")
+    if distro then source = source:gsub('local SSH_WSL_DISTRO = nil', "local SSH_WSL_DISTRO = '" .. distro .. "'") end
+    return assert(loadstring(source))()
+  end
   return dofile(config_path)
 end
 
@@ -131,6 +151,73 @@ local entries = handlers['augment-command-palette'] and handlers['augment-comman
 if not (entries[1] and entries[1].brief:find('Ctrl+Alt+P', 1, true) and entries[1].action.callback) then
   fail('no command palette entry')
 end
+
+-- WSL adds forwards to the existing master and keeps a shared hold channel.
+local listing = 'viz\t21001\t/run/user/1001/viz/http.sock\t-\nother\t21002\tlocalhost:8080\t-\n'
+GLOBAL.forwarded_ports, GLOBAL.shared_forwards = nil, nil
+config = reset(listing, true, true, 'wsl', 'Ubuntu')
+press(config)
+if not (calls[1][1] == 'wsl.exe' and has(calls[1], 'check') and has(calls[1], 'Ubuntu')) then fail('no WSL master check') end
+for i, spec in ipairs { '127.0.0.1:21001:/run/user/1001/viz/http.sock', '127.0.0.1:21002:localhost:8080' } do
+  local a = calls[i + 2]
+  if not (has(a, '-O') and has(a, 'forward') and has(a, '-L') and has(a, spec)
+      and has(a, 'ControlMaster=no') and has(a, 'BatchMode=yes') and has(a, 'ProxyCommand=false')) then
+    fail('WSL forward: ' .. table.concat(a, ' '))
+  end
+end
+if not (background and background[1] == 'wsl.exe' and has(background, 'sh') and has(background, 'Ubuntu')) then fail('no WSL hold supervisor') end
+local script = background[#background]
+if os.getenv('WEZTERM_SUPERVISOR_OUT') then
+  local f = assert(io.open(os.getenv('WEZTERM_SUPERVISOR_OUT'), 'wb')); f:write(script); f:close()
+end
+for _, text in ipairs { 'forwards hold --shared viz other', 'trap cleanup EXIT', "'cancel'", 'forwards close', 'ClearAllForwardings=yes', '>/dev/null 2>&1' } do
+  if not script:find(text, 1, true) then fail('hold supervisor lacks ' .. text) end
+end
+if calls[#calls][1] ~= 'powershell.exe' then fail('no Windows localhost readiness check') end
+viz_open('21001 /')
+if opened[1] ~= 'http://127.0.0.1:21001/' then fail('WSL forward not recorded') end
+
+-- Reloaded config retains the exact specifications needed to cancel.
+press(reset('closed\n', true, true, 'wsl', 'Ubuntu'))
+if not (has(calls[3], 'cancel') and has(calls[4], 'cancel') and #calls == 4) then fail('WSL close did not cancel both ports') end
+if background then fail('WSL close started a tunnel') end
+viz_open('21001 /')
+if #opened ~= 0 then fail('opened a cancelled WSL port') end
+
+-- Default distro omits -d; no master means one toast and no other action.
+master_ok = false
+press(reset(listing, true, true, 'wsl'))
+if not (#calls == 1 and not has(calls[1], '-d') and not background and #toasts == 1
+    and toasts[1] == 'devbox: not connected; reconnect the tab') then fail('WSL disconnect handling') end
+master_ok = true
+
+hold_ready = false
+press(reset(listing, true, true, 'wsl'))
+if not toasts[1]:find('hold on devbox did not start', 1, true) or GLOBAL.shared_forwards.devbox then fail('failed shared hold not cleaned up') end
+hold_ready = true
+
+-- A partial bind failure cancels previously added ports and never starts hold.
+add_fail_port = '21002'
+press(reset(listing, true, true, 'wsl'))
+if background or not has(calls[5], 'cancel') or not toasts[1]:find('bind failed', 1, true) then fail('WSL partial bind cleanup') end
+add_fail_port = nil
+
+-- A listener WSL exposes but Windows cannot reach is cleaned up and rejected.
+press(reset(listing, true, false, 'wsl'))
+if not toasts[1]:find('did not come up', 1, true) then fail('WSL localhost failure toast') end
+if not (has(calls[#calls - 2], 'cancel') and has(calls[#calls - 1], 'cancel')) then fail('WSL localhost failure cleanup') end
+if GLOBAL.forwarded_ports.devbox then fail('WSL unreachable ports allowed browser opens') end
+
+-- Disconnect and a replacement master cannot reuse the old browser allowlist.
+press(reset(listing, true, true, 'wsl'))
+master_ok = false
+viz_open('21001 /')
+if #opened ~= 0 or toasts[1] ~= 'devbox: not connected; reconnect the tab' then fail('dead master allowed browser open') end
+master_ok = true
+press(reset(listing, true, true, 'wsl'))
+master_pid = '74'
+viz_open('21001 /')
+if #opened ~= 0 or not toasts[1]:find('not forwarded', 1, true) then fail('replacement master inherited old forwards') end
 EOF
 
 "$NVIM_BIN" --headless --clean -l "$driver" "$ROOT/configs/wezterm.lua"

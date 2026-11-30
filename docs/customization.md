@@ -327,6 +327,74 @@ That block pins the default key. A second account on the same host needs a
 [profile](#git-profiles), not another block: GitHub takes the first key it
 accepts as the account, whatever the repository.
 
+## WezTerm SSH through WSL
+
+The Windows copy, `%USERPROFILE%\.wezterm.lua`, has five machine settings
+at the top. Config updates from the host preserve them:
+
+```lua
+local SSH_ROUTE = 'windows' -- 'windows' or 'wsl'
+local SSH_WSL_DISTRO = nil -- nil: default WSL distribution; or 'Ubuntu'
+local PASTE_FALLBACK_HOST = nil -- optional alias when the foreground host is unavailable
+local DL_DEST = nil -- nil: Windows Downloads folder
+local UP_SOURCE = nil -- nil: Windows Downloads folder
+```
+
+`windows` runs Windows' ssh and scp; tool logins need a key. Choose `wsl`
+on a laptop where you type a password for the tab: every tool then uses
+Ubuntu's shared SSH connection. The setting applies to every host on this
+machine. Windows paths go through the selected distribution's `wslpath`,
+including custom automount roots. Use full Windows paths for `DL_DEST` and
+`UP_SOURCE`.
+
+Set up a password-login laptop:
+
+1. In PowerShell, check `wsl.exe --list --verbose`. Use an Ubuntu WSL2
+   distribution and set `SSH_WSL_DISTRO = 'Ubuntu'` if it is not the default.
+2. In that distribution, install dotfiles with `./setup.sh --bash`. It links
+   `~/.ssh/config.d/20-wsl.conf`: sharing with a socket in WSL's filesystem,
+   five minutes of persistence after the last tab closes, 15-second
+   keepalives with three missed replies, quiet logging, and
+   `SendEnv LC_TAFK_WEZTERM`. Machine-local overrides take precedence.
+3. Put the host alias in WSL's untracked `~/.ssh/config.local`. WSL has its
+   own SSH config and known-hosts file:
+
+   ```sshconfig
+   Host dev
+       HostName myhost
+       User you
+   ```
+
+   Update dotfiles on the SSH host too: `forwards --help` must list
+   `hold --shared` before using the WSL route.
+
+4. Copy `configs/wezterm.lua` to `%USERPROFILE%\.wezterm.lua` and set
+   `SSH_ROUTE = 'wsl'`. WezTerm appends its revision variable to `WSLENV`,
+   preserving existing entries, so `dotfiles verify` on the host can check
+   the copy.
+5. Remove any interim `LocalForward` for these tool ports from the Windows
+   and WSL SSH configs, including `config.local`. Close the old connections
+   that still hold those ports, then open a new tab with `wsl ssh dev`
+   (or `wsl -d Ubuntu ssh dev`) in PowerShell. The launch menu also has
+   an “SSH through WSL (dev)” entry; edit that example alias as needed.
+6. Type the password once, then press Ctrl+Alt+P. The forwards listen in WSL
+   on `127.0.0.1`, and WezTerm checks them from Windows before reporting
+   success. WSL2's default localhost forwarding should make them available
+   to the Windows browser. If that check fails, confirm WSL's
+   `localhostForwarding=true` setting; on supported Windows versions,
+   `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` is another option.
+   Restart WSL after changing its networking settings.
+
+Ctrl+Alt+P, downloads, uploads, image paste, and config updates use the live
+master only. With no connection they give one toast,
+“dev: not connected; reconnect the tab”. After sleep or network loss, open
+the tab's SSH connection again to log in. A stopped forwarded tool produces
+no output in the tab. `forwards close` on the host also ends the shared hold;
+its client supervisor cancels those forwards without ending the tab.
+
+To return to Windows SSH, set `SSH_ROUTE = 'windows'`. The previous config
+copy from an update remains beside it as `.wezterm.lua.bak`.
+
 ## AI command drafting (Alt+I)
 
 For the commands you don't remember and the ones you would otherwise assemble
