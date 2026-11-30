@@ -14,13 +14,14 @@ local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path, configured_distro, default_distro, child_failure
+local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
   perform_action = function(_, action) table.insert(actions, action) end,
 }
 local pane = {
-  get_foreground_process_info = function() return { name = argv[1], argv = argv } end,
+  get_foreground_process_info = function() return foreground or { name = argv[1], argv = argv } end,
   paste = function(_, path) pasted = path end,
 }
 local function executable(a)
@@ -30,6 +31,7 @@ end
 local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation, child_failure = nil, nil
+  foreground, procs, lookups = nil, {}, 0
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
   resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
@@ -72,6 +74,7 @@ local function reset(selected, overrides, distro)
       error('unexpected tool: ' .. table.concat(a, ' '))
     end,
     background_child_process = function() error('unexpected background process') end,
+    procinfo = { get_info_for_pid = function(pid) lookups = lookups + 1; return procs[pid] end },
   }
   local customized = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = '" .. route .. "'")
   if configured_distro then
@@ -169,6 +172,53 @@ for _, args in ipairs { { 'wsl.exe', 'bash' }, { 'wsl.exe', '--status' }, { 'wsl
   event('dl_fetch', '123456abcdef/report.txt')
   eq(#calls, 0); assert(toasts[1]:find('No SSH host', 1, true))
 end
+
+-- WezTerm on Windows reports a WSL tab's foreground process as wslhost.exe,
+-- or the conhost.exe below it; the wsl.exe that carries the ssh command line
+-- is wslhost's parent. Only that shape is followed.
+local function wsl_parent(...)
+  local a = { 'C:\\Windows\\system32\\wsl.exe', ... }
+  return { name = 'wsl.exe', executable = 'C:\\Program Files\\WSL\\wsl.exe', argv = a }
+end
+local function wslhost(ppid)
+  return { name = 'wslhost.exe', executable = 'C:\\Program Files\\WSL\\wslhost.exe', ppid = ppid,
+    argv = { '', '--distro-id', '{0}', '--vm-id', '{1}', '--handle', '728', '--event', '792', '--parent', '796' } }
+end
+local function conhost(ppid) return { name = 'conhost.exe', argv = { 'conhost.exe', '0x8' }, ppid = ppid } end
+for _, case in ipairs {
+  { wslhost(47928), { [47928] = wsl_parent('-d', 'Ubuntu', 'ssh', 'dev') } },
+  { conhost(46616), { [46616] = wslhost(47928), [47928] = wsl_parent('-d', 'Ubuntu', 'ssh', 'dev') } },
+  { wslhost(47928), { [47928] = wsl_parent('ssh', '-tA', 'dev') } },
+} do
+  reset('wsl'); foreground, procs = case[1], case[2]
+  event('dl_fetch', '123456abcdef/report.txt')
+  local a = transport_calls()
+  assert(#a > 0, 'no host found under ' .. case[1].name .. ': ' .. tostring(toasts[1]))
+  eq(a[#a][#a[#a] - 1], 'dev:.cache/dl/123456abcdef/report.txt')
+end
+reset('wsl', nil, 'Another'); foreground, procs = wslhost(47928), { [47928] = wsl_parent('-d', 'Ubuntu', 'ssh', 'dev') }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('tab uses Ubuntu', 1, true), toasts[1])
+for _, case in ipairs {
+  { wslhost(47928), { [47928] = { name = 'explorer.exe', argv = { 'explorer.exe' }, ppid = 1 } } },
+  { wslhost(47928), {} },
+  { wslhost(nil), {} },
+  { conhost(47928), { [47928] = wsl_parent('-d', 'Ubuntu', 'ssh', 'dev') } },
+  { conhost(46616), { [46616] = { name = 'explorer.exe', argv = { 'explorer.exe' } } } },
+  { wslhost(2), { [2] = wslhost(47928), [47928] = wsl_parent('ssh', 'dev') } },
+  { wslhost(47928), { [47928] = wsl_parent('bash') } },
+} do
+  reset('wsl'); foreground, procs = case[1], case[2]
+  event('dl_fetch', '123456abcdef/report.txt')
+  eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('No SSH host', 1, true), toasts[1])
+  assert(lookups <= 2, 'looked up more than two parents')
+end
+reset('wsl'); foreground, procs = wslhost(47928), { [47928] = wsl_parent('-d', 'Ubuntu', 'ssh', '-p', '22', 'dev') }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('start the tab as ssh ALIAS', 1, true), toasts[1])
+reset('windows'); foreground, procs = wslhost(47928), { [47928] = wsl_parent('ssh', 'dev') }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 0); eq(lookups, 0); assert(toasts[1]:find('No SSH host', 1, true))
 
 -- Connection options belong in an alias, so tools cannot guess another socket.
 for _, args in ipairs {

@@ -147,6 +147,15 @@ mutations = [
         source.replace('[ "$comm" = ssh ] || continue', '[ "$comm" = none ] || continue', 1),
         "supervisor ended the hold while a tab is on the host",
     ),
+    (
+        "wslhost-parent",
+        source.replace(
+            "local info = wsl_foreground(pane:get_foreground_process_info())",
+            "local info = pane:get_foreground_process_info()",
+            1,
+        ),
+        "missed a remaining tab reported as wslhost.exe",
+    ),
 ]
 for name, changed, expected in mutations:
     assert changed != source, name + ": mutation did not change the source"

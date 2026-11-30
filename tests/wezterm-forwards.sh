@@ -17,6 +17,7 @@ local calls, opened, toasts, background, pane_argv
 local pane_id, mux_panes = 1, nil   -- the pressing pane's id; the panes WezTerm's mux lists
 local mux_windows                   -- or the mux's windows, each a list of panes
 local mux_reads, process_reads = 0, 0
+local procs = {}                    -- pid -> process info, for wezterm.procinfo
 local hooks, toggle_replies = {}, {}   -- text -> run once inside a call naming it; outputs for the next toggles
 local clock, real_time = 1000, os.time
 os.time = function(t) if t then return real_time(t) end return clock end
@@ -118,6 +119,7 @@ local function reset(forwards_out, forwards_ok, port_ok, route, distro)
       return ok, out, err
     end,
     background_child_process = function(argv) background = argv end,
+    procinfo = { get_info_for_pid = function(pid) process_reads = process_reads + 1; return procs[pid] end },
     open_with = function(url) table.insert(opened, url) end,
     mux = { all_windows = function()
       mux_reads = mux_reads + 1
@@ -350,7 +352,7 @@ local function tab(id, argv)
   t.pane_id = function() return id end
   t.get_foreground_process_info = function()
     process_reads = process_reads + 1
-    return { name = t.argv[1], argv = t.argv }
+    return t.info or { name = t.argv[1], argv = t.argv }
   end
   return t
 end
@@ -449,6 +451,21 @@ for _, r in ipairs { 'windows', 'wsl' } do
   fresh(); open('you@devbox', 1)
   mux_panes = { tab(2, on('devbox')) }; tick(); tick(GRACE); tick(GRACE)
   if remote_closes('you@devbox') ~= 0 then fail(r .. ': opened as user@host, missed the remaining host tab') end
+
+  -- WezTerm on Windows reports a tab started through WSL as wslhost.exe; the
+  -- wsl.exe above it names the host, and that tab keeps the forwards too.
+  if r == 'wsl' then
+    procs = { [47928] = { name = 'wsl.exe', argv = { 'C:\\Windows\\system32\\wsl.exe', '-d', 'Ubuntu', 'ssh', 'devbox' } } }
+    local w = tab(2)
+    w.info = { name = 'wslhost.exe', argv = { '', '--distro-id', '{0}', '--parent', '796' }, ppid = 47928 }
+    fresh(); open('devbox', 1)
+    mux_panes = { tab(1, on('devbox')), w }; tick()
+    mux_panes = { w }; tick(); tick(GRACE); tick(GRACE)
+    if remote_closes('devbox') ~= 0 then fail('wsl: missed a remaining tab reported as wslhost.exe') end
+    mux_panes = {}; tick(); tick(GRACE); tick()
+    if remote_closes('devbox') ~= 1 then fail('wsl: the wslhost.exe tab closing did not close the forwards') end
+    procs = {}
+  end
 
   -- Another host's forwards stay with its own tab.
   fresh(); open('devbox', 1); open('otherbox', 3)

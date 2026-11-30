@@ -392,7 +392,9 @@ options live in WSL's SSH config. Shared tools refuse SSH options with arguments
 (such as `-l`, `-p`, `-J`, `-F`, `-o`, and `-S`) and WSL's `--user`, because
 those can select a different connection or socket owner. The toast says
 “start the tab as ssh ALIAS”; a fallback host does not bypass that check.
-Flags such as `-tA` are supported.
+Flags such as `-tA` are supported. WezTerm may report such a tab's process
+as `wslhost.exe`; the tools then read the command line from the `wsl.exe`
+that started it.
 
 The tab and tools must use the same distribution. If the tab's `-d` differs
 from `SSH_WSL_DISTRO`, tools give a distribution-mismatch toast. An omitted

@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'd837646bd44f'
+local CONFIG_REVISION = '50451d713814'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -374,14 +374,35 @@ config.bypass_mouse_reporting_modifiers = 'SHIFT'
 local PASTE_REMOTE_DIR = '.cache/wezterm-paste' -- relative to remote $HOME
 local PASTE_KEEP_DAYS = 7
 
+local function process_name(info)
+  return ((info and (info.name or info.executable)) or ''):lower():match('[^/\\]+$')
+end
+
+-- WezTerm on Windows may report a tab started through WSL as wslhost.exe, or
+-- the conhost.exe below it; the wsl.exe that carries the command line is
+-- wslhost's parent. Only that shape is followed, at most two levels up.
+local function wsl_foreground(info)
+  local name = process_name(info)
+  if SSH_ROUTE ~= 'wsl' or (name ~= 'wslhost.exe' and name ~= 'conhost.exe') then return info end
+  local lookup = wezterm.procinfo and wezterm.procinfo.get_info_for_pid
+  local function parent(child) return lookup and child.ppid and lookup(child.ppid) or nil end
+  if name == 'conhost.exe' then
+    info = parent(info)
+    if process_name(info) ~= 'wslhost.exe' then return nil end
+  end
+  info = parent(info)
+  if process_name(info) ~= 'wsl.exe' then return nil end
+  return info
+end
+
 -- Passive (only which host a tab is on) accepts the options and WSL users
 -- that the tools refuse.
 local function ssh_host_of(pane, passive)
-  local info = pane:get_foreground_process_info()
+  local info = wsl_foreground(pane:get_foreground_process_info())
   if not info or not info.argv then
     return nil
   end
-  local name = (info.name or ''):lower():match('[^/\\]+$')
+  local name = process_name(info)
   local argv, i = info.argv, 2
   local context = {}
   if name == 'wsl.exe' or name == 'wsl' then
