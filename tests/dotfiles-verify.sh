@@ -72,6 +72,11 @@ verify --all
 WSL_DISTRO_NAME=Ubuntu verify
 assert_eq "$VERIFY_RC" 1 "WSL without clipboard commands"
 [[ "$VERIFY_OUTPUT" == *$'WSL\n'"  fix  clipboard: "* ]] || fail "WSL clipboard: $VERIFY_OUTPUT"
+# The fixture was set up as native Linux. WSL also needs its managed SSH
+# defaults before it can be considered converged.
+[[ "$VERIFY_OUTPUT" == *"$HOME/.ssh/config.d/20-wsl.conf: missing"* ]] || fail "WSL SSH config: $VERIFY_OUTPUT"
+mkdir -p "$HOME/.ssh/config.d"
+ln -s "$ROOT/configs/ssh_config_wsl" "$HOME/.ssh/config.d/20-wsl.conf"
 mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\n' > "$HOME/.local/bin/pbcopy"
 chmod +x "$HOME/.local/bin/pbcopy"
