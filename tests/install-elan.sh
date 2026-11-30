@@ -84,6 +84,25 @@ FORCE_REINSTALL=true run_installer elan >/dev/null
 assert_eq "$(<"$HOME/.elan/settings.toml")/$(<"$HOME/.elan/toolchains/existing/data")" 'default_toolchain = "existing"/keep' "adoption preserves settings and toolchains"
 assert_eq "$(wc -l < "$ELAN_CALLS")" 2 "explicit adoption installs the pin"
 
+# Adoption and forced updates must never downgrade a newer installation.
+IFS=. read -r major minor patch <<< "$version"
+for newer in "$major.$((minor + 10)).0" "$major.$minor.$((patch + 1))" "$((major + 1)).0.0"; do
+    printf '#!/bin/sh\necho "elan %s"\n' "$newer" > "$HOME/.elan/bin/elan"
+    for mode in unknown:force dotfiles:normal dotfiles:force; do
+        ledger_record elan yes "${mode%:*}" present - "$HOME/.elan/bin/elan" test
+        before="$(fixture_snapshot "$HOME/.elan")"
+        args=()
+        [[ "${mode#*:}" != force ]] || args+=(--force)
+        if "$ROOT/installers/install-elan.sh" "${args[@]}" > "$TEST_ROOT/downgrade.log" 2>&1; then
+            fail "newer elan $newer was downgraded ($mode)"
+        fi
+        grep -q "Refusing to downgrade elan $newer to $version" "$TEST_ROOT/downgrade.log" \
+            || fail "missing downgrade refusal: $(<"$TEST_ROOT/downgrade.log")"
+        assert_eq "$(fixture_snapshot "$HOME/.elan")" "$before" "downgrade refusal preserves elan"
+        assert_eq "$(wc -l < "$ELAN_CALLS")" 2 "downgrade refusal never runs the installer"
+    done
+done
+
 # An owned version off the pin converges. Failures before publication leave
 # every byte of the existing install in place.
 printf '#!/bin/sh\necho "elan 0.0.1"\n' > "$HOME/.elan/bin/elan"

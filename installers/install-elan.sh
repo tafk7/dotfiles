@@ -22,6 +22,10 @@ if [[ -x "$target/elan" ]]; then
         exit 2
     fi
     current="$("$target/elan" --version 2>/dev/null | version_token || true)"
+    if [[ -n "$current" && "$current" != "$version" && "$(printf '%s\n%s\n' "$version" "$current" | sort -V | head -n1)" == "$version" ]]; then
+        error "Refusing to downgrade elan $current to $version; keep the newer commands or review a newer pin"
+        exit 1
+    fi
     if [[ "$FORCE" != true && "$current" == "$version" && -x "$target/lean" && -x "$target/lake" ]]; then
         success "elan $version is installed"
         exit 2

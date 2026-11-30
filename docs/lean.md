@@ -19,8 +19,9 @@ elan while preserving a lower-tier profile, use
 
 An existing elan is preserved until explicitly adopted. Adoption and later
 updates replace its commands while retaining `~/.elan/settings.toml` and all
-installed toolchains. Fresh installs select no default toolchain. Each project
-commits its own `lean-toolchain`; elan downloads that toolchain when `lean` or
+installed toolchains. Adoption and updates refuse to downgrade an elan newer
+than the pin, including with `--reinstall=elan`. Fresh installs select no default
+toolchain. Each project commits its own `lean-toolchain`; elan downloads it when `lean` or
 `lake` first needs it. Dotfiles carries no project Lean version.
 
 ## Install a Mathlib build
@@ -92,6 +93,7 @@ Update Mathlib by installing another revision and changing the project's
 required path and `lean-toolchain` together. Old builds stay available for
 other projects and rollback. If an install fails, fix the reported network,
 toolchain or build error and retry the same revision. Roll back a project by
-restoring its previous required path and `lean-toolchain`; roll back elan by
-applying the previous dotfiles pin. Uninstalling elan's commands retains its
-settings, toolchains and Mathlib builds.
+restoring its previous required path and `lean-toolchain`. A deliberate elan
+downgrade requires removing only `~/.elan/bin` before applying the previous
+dotfiles pin; retain its settings and toolchains. Uninstalling elan's commands
+retains its settings, toolchains and Mathlib builds.
