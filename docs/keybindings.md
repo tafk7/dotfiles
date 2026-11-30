@@ -22,8 +22,8 @@ extended keys hears Ctrl+Shift+E as Ctrl+E and Shift+Enter as Enter.
 
 ## `keymap`
 
-WezTerm's Ctrl+Alt+P opens or closes the tab host's shell-tool forwards;
-tmux's ⇅ shows their state. Ctrl+Alt+V saves the Windows clipboard image on
+WezTerm's Ctrl+Alt+P opens or closes the tab host's shell-tool forwards,
+and closing the host's last tab closes them too; tmux's ⇅ shows their state. Ctrl+Alt+V saves the Windows clipboard image on
 that host and pastes its path. `dl` and `up` use the same transport, as does
 “Update this WezTerm config from the tab's SSH host” in Ctrl+Shift+P's
 command palette. On a password-login laptop, set `SSH_ROUTE = 'wsl'` at

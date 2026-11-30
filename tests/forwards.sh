@@ -53,6 +53,28 @@ wait_for 'open: viz'
 wait_for closed
 [[ "$("$forwards" close 2>&1)" == 'forwards: none open' ]] || fail "close with none open"
 
+# An opening's hold may carry an id, OWNER.N. close ID ends that hold and no
+# other, and says what it found: closed (it ended it), held (that hold is gone
+# but another of OWNER's is live) or none. An id-less close still ends all.
+( "$forwards" hold --id m1.1 viz | cat >/dev/null ) &
+wait_for 'open: viz'
+( "$forwards" hold --shared --id m1.2 viz | cat >/dev/null ) &
+wait_for 'open: viz viz'
+[[ "$("$forwards" close m1.1)" == closed ]] || fail "close ID did not end its hold"
+wait_for 'open: viz'
+[[ "$("$forwards" close m1.1)" == held ]] || fail "close ID beside a newer hold of its owner"
+[[ "$("$forwards" close m2.1)" == none ]] || fail "close ID of an owner with no hold"
+wait_for 'open: viz'
+[[ "$("$forwards" close m1.2)" == closed ]] || fail "close ID did not end the newer hold"
+wait_for closed
+[[ "$("$forwards" close m1.2)" == none ]] || fail "close ID after its hold ended"
+rc=0; "$forwards" close 'm1;x' >/dev/null 2>&1 || rc=$?
+(( rc == 64 )) || fail "close accepted a malformed id (exit $rc)"
+( "$forwards" hold --id m1.3 viz | cat >/dev/null ) &
+wait_for 'open: viz'
+"$forwards" close
+wait_for closed
+
 # The client goes away: the next heartbeat ends the hold.
 ( "$forwards" hold viz | while [[ ! -e "$TEST_ROOT/drop" ]]; do read -r -t 0.05 || true; done ) &
 wait_for 'open: viz'

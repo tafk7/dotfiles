@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'bf2327ded785'
+local CONFIG_REVISION = '9443a0f841ac'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -97,6 +97,23 @@ local function run_wsl(argv)
   return ok, out, err, out_encoded or err_encoded
 end
 
+-- wezterm.GLOBAL outlives config reloads. It stores a copy of any table
+-- assigned to it, so an object is created only when absent and read afresh
+-- after anything that waits; and a key set to nil stays listed by pairs, with
+-- a value that is not nil, so readers index each key (set_keys).
+local function global(name)
+  if not wezterm.GLOBAL[name] then wezterm.GLOBAL[name] = {} end
+  return wezterm.GLOBAL[name]
+end
+
+local function set_keys(object)
+  local keys = {}
+  for key in pairs(object or {}) do
+    if object[key] ~= nil then table.insert(keys, key) end
+  end
+  return keys
+end
+
 local control_paths = {}
 local function transport_argv(tool, opts, host)
   local argv = { tool }
@@ -127,31 +144,87 @@ local function host_ssh(host, opts, command)
   return wezterm.run_child_process(argv)
 end
 
-local function host_ready(window, host)
-  if SSH_ROUTE ~= 'wsl' then return true end
+-- Every child Ctrl+Alt+P and the last-tab close wait on has a time limit, so
+-- each of their operations ends (BUSY_SECONDS adds them up). A command on the
+-- host runs under `timeout REMOTE_SECONDS` (QUERY_SECONDS for the forwards
+-- query), its login shell included. In WSL each ssh runs under a timeout
+-- LOCAL_MARGIN longer, as a whole. Windows' ssh, which has no timer here, gets
+-- a connect timeout and keepalives instead: it gives up on a host that
+-- doesn't answer within 10 s or goes silent for 45 s.
+-- The query starts what each tool serves: viz waits for a new server through
+-- a first 2 s ping and 30 more of 0.1 s + 2 s, 65 s; QUERY_SECONDS leaves the
+-- login shell 25 s more.
+local REMOTE_SECONDS, QUERY_SECONDS, LOCAL_MARGIN = 15, 90, 5
+local LOCAL_SECONDS = REMOTE_SECONDS + LOCAL_MARGIN
+
+local function bounded_wsl(args, seconds)
+  local argv = { 'timeout', tostring(seconds or LOCAL_SECONDS) }
+  for _, arg in ipairs(args) do table.insert(argv, arg) end
+  return wsl_argv(argv)
+end
+
+local function bounded_ssh(host, opts, command, seconds)
+  seconds = seconds or REMOTE_SECONDS
+  local argv = ssh_argv(host, opts or {
+    '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10',
+    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+  }, command and ('timeout ' .. seconds .. ' ' .. command))
+  if SSH_ROUTE == 'wsl' then return run_wsl(bounded_wsl(argv, command and seconds + LOCAL_MARGIN)) end
+  return wezterm.run_child_process(argv)
+end
+
+-- End the hold that opening ID started and no other (`forwards close ID`;
+-- without an id, every hold, as before ids). Returns whether the command ran,
+-- whether that opening's shared forwards may be cancelled (its hold was the
+-- one closed, or no newer hold of the same owner lives; a host whose
+-- `forwards` predates ids says nothing and closes every hold), and the error.
+local function close_hold(host, id)
+  local ok, out, err = bounded_ssh(host, nil, 'bash -lc "forwards close' .. (id and (' ' .. id) or '') .. '"')
+  local answer = (out or ''):match('(%a+)%s*$')
+  if not id then return ok, true, err end
+  return ok, answer ~= 'held' and (ok or answer == 'closed' or answer == 'none'), err
+end
+
+-- Ask whether the host's WSL master is up: ok, its pid, the error, and what
+-- failed ('config' for the ssh config, 'wsl' for WSL itself). It changes no
+-- shared state: whoever asked records the answer (master_apply).
+local function master_query(host, bounded)
+  local function argv(args) return bounded and bounded_wsl(args) or wsl_argv(args) end
   if not control_paths[host] then
-    local config_ok, out, err = run_wsl(wsl_argv { 'ssh', '-G', host })
-    if not config_ok then
-      window:toast_notification('SSH', host .. ': ' .. (err or ''):gsub('%s+$', ''), nil, 8000)
-      return false
-    end
-    local path = config_ok and ('\n' .. (out or '')):match('\ncontrolpath ([^\r\n]+)')
+    local config_ok, out, err = run_wsl(argv { 'ssh', '-G', host })
+    if not config_ok then return false, nil, err, 'config' end
+    local path = ('\n' .. (out or '')):match('\ncontrolpath ([^\r\n]+)')
     if path and path ~= 'none' then control_paths[host] = path end
   end
-  local ok, _, err, wsl_error = host_ssh(host, { '-O', 'check' })
-  local pid = ok and (err or ''):match('%(pid=(%d+)%)')
-  wezterm.GLOBAL.ssh_masters = wezterm.GLOBAL.ssh_masters or {}
-  local previous = wezterm.GLOBAL.ssh_masters[host]
-  wezterm.GLOBAL.ssh_masters[host] = pid
-  if ok and (not previous or previous == pid) then return true end
-  -- A new master must not inherit the previous connection's browser allowlist.
+  local ok, _, err, wsl_error = run_wsl(argv(ssh_argv(host, { '-O', 'check' })))
+  if not ok then control_paths[host] = nil end
+  return ok, ok and (err or ''):match('%(pid=(%d+)%)') or nil, err, wsl_error and 'wsl' or nil
+end
+
+-- Record a master_query answer. A new master must not inherit the previous
+-- connection's browser allowlist.
+local function master_apply(host, ok, pid, failed)
+  if failed == 'config' then return end
+  local previous = global('ssh_masters')[host]
+  global('ssh_masters')[host] = pid
+  if ok and (not previous or previous == pid) then return end
   if wezterm.GLOBAL.forwarded_ports then wezterm.GLOBAL.forwarded_ports[host] = nil end
   if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
-  if ok then return true end
-  control_paths[host] = nil
-  window:toast_notification('SSH', wsl_error and (host .. ': ' .. err:gsub('%s+$', ''))
+end
+
+local function master_toast(window, host, err, failed)
+  err = (err or ''):gsub('%s+$', '')
+  if failed == 'config' then return window:toast_notification('SSH', host .. ': ' .. err, nil, 8000) end
+  window:toast_notification('SSH', failed == 'wsl' and (host .. ': ' .. err)
     or (host .. ': not connected; reconnect the tab'), nil, 5000)
-  return false
+end
+
+local function host_ready(window, host)
+  if SSH_ROUTE ~= 'wsl' then return true end
+  local ok, pid, err, failed = master_query(host)
+  master_apply(host, ok, pid, failed)
+  if not ok then master_toast(window, host, err, failed) end
+  return ok
 end
 
 local function wsl_path(path)
@@ -179,41 +252,94 @@ local function host_scp(src, dst)
   return wezterm.run_child_process(argv)
 end
 
+-- ssh options that consume the following argument.
+local SSH_VALUE_OPTS = 'BbcDEeFIiJLlmOoPpQRSWw'
+
 local function shell_quote(value) return "'" .. value:gsub("'", "'\\''") .. "'" end
 
+-- The host part of an ssh destination, to tell which tabs are on a host:
+-- user@ and letter case are not part of it.
+local function bare_host(host) return (host:match('@([^@]*)$') or host):lower() end
+
 -- A shared hold is a channel on the master. When it ends (including a remote
--- `forwards close`), its supervisor cancels exactly the forwards it added.
-local function host_ssh_background(host, opts, command, forwards)
+-- `forwards close`), its supervisor closes that hold by its id and, unless the
+-- host answers that a newer hold of this master lives, cancels exactly the
+-- forwards it added; only while the master it opened on is still the one up.
+-- Each of these is bounded, as the operations' children are.
+-- It also ends the hold, as Ctrl+Alt+P's close does, once WSL has had no
+-- interactive ssh to the host for a minute (six more polls ten seconds apart
+-- after the first that found none), so
+-- forwards close with the last tab even when WezTerm itself has exited. An
+-- interactive client is a process of this user named ssh whose destination
+-- is the host (user@ and case aside); the master (its title), every ssh this
+-- file runs (ControlMaster=no), subsystems such as scp's sftp (-s) and control
+-- commands (-O) are not. Another command ssh runs to the host, such as git's,
+-- counts while it runs. A tab reconnecting within the minute keeps them.
+local CLIENT_WATCH = [=[
+procs=/proc poll=10 polls=6
+clients() {
+  for d in "$procs"/[0-9]*; do
+    [ -O "$d" ] && read -r comm < "$d/comm" && [ "$comm" = ssh ] || continue
+    tr '\0' '\n' < "$d/cmdline" | awk -v host="$host" -v opts=']=] .. SSH_VALUE_OPTS .. [=[' '
+      NR == 1 { ok = $0 ~ "(^|/)ssh$"; next }
+      /ControlMaster=no/ { ok = 0 }
+      !ok || dest != "" { next }
+      skip { skip = 0; next }
+      ended { dest = $0; next }
+      $0 == "--" { ended = 1; next }
+      /^-./ {
+        for (j = 2; j <= length($0); j++) {
+          c = substr($0, j, 1)
+          if (c == "s") ok = 0
+          if (index(opts, c)) { if (c == "O") ok = 0; skip = (j == length($0)); break }
+        }
+        next
+      }
+      { dest = $0 }
+      END { sub(/^.*@/, "", dest); exit !(ok && tolower(dest) == host) }' && return 0
+  done
+  return 1
+}
+empty=0
+while sleep "$poll" && kill -0 "$supervisor" 2>/dev/null; do
+  if clients; then empty=0; else empty=$((empty + 1)); [ "$empty" -le "$polls" ] || { kill "$supervisor"; exit 0; }; fi
+done
+]=]
+
+local function host_ssh_background(host, opts, command, forwards, id)
   local argv = ssh_argv(host, opts, command)
   if SSH_ROUTE == 'windows' then
     return wezterm.background_child_process {
       'cmd.exe', '/d', '/s', '/c', table.concat(argv, ' ') .. ' >NUL 2>&1',
     }
   end
+  local function bounded(args, seconds)
+    local quoted = { 'timeout', tostring(seconds or LOCAL_SECONDS) }
+    for _, arg in ipairs(args) do table.insert(quoted, shell_quote(arg)) end
+    return table.concat(quoted, ' ')
+  end
   local cleanup = {}
   for _, f in ipairs(forwards) do
-    local cancel = ssh_argv(host, { '-O', 'cancel', '-L', f })
-    for i, arg in ipairs(cancel) do cancel[i] = shell_quote(arg) end
-    table.insert(cleanup, table.concat(cancel, ' ') .. ' || :')
+    table.insert(cleanup, bounded(ssh_argv(host, { '-O', 'cancel', '-L', f })) .. ' || :')
   end
   local expected = (wezterm.GLOBAL.ssh_masters or {})[host]
-  local cancel_script = table.concat(cleanup, '; ')
-  local close = ssh_argv(host, nil, 'bash -lc "forwards close"')
-  for i, arg in ipairs(close) do close[i] = shell_quote(arg) end
   -- Closing a mux client can leave its remote command alive until it next
-  -- writes. On a supervisor signal, explicitly close the hold before cancel.
-  cancel_script = 'if [ -n "$client" ]; then ' .. table.concat(close, ' ') .. ' || :; fi; ' .. cancel_script
+  -- writes, so the hold is closed explicitly, by its id: a newer opening's
+  -- hold and forwards on this master stay.
+  local close = bounded(ssh_argv(host, nil, 'timeout ' .. REMOTE_SECONDS .. ' bash -lc "forwards close ' .. id .. '"'))
+  local cancel_script = 'case "$(' .. close .. ' 2>/dev/null)" in *closed|*none) '
+    .. table.concat(cleanup, '; ') .. ' ;; esac'
   if expected then
-    local check = ssh_argv(host, { '-O', 'check' })
-    for i, arg in ipairs(check) do check[i] = shell_quote(arg) end
-    cancel_script = 'case "$(' .. table.concat(check, ' ') .. ' 2>&1)" in *"(pid=' .. expected .. ')"*) '
+    cancel_script = 'case "$(' .. bounded(ssh_argv(host, { '-O', 'check' })) .. ' 2>&1)" in *"(pid=' .. expected .. ')"*) '
       .. cancel_script .. ' ;; esac'
   end
   for i, arg in ipairs(argv) do argv[i] = shell_quote(arg) end
-  local script = 'exec >/dev/null 2>&1\nclient=\n'
-    .. 'cleanup() { [ -z "$client" ] || kill "$client" 2>/dev/null; ' .. cancel_script .. '; }\n'
+  local script = 'exec >/dev/null 2>&1\nclient= watch= supervisor=$$ host=' .. shell_quote(bare_host(host)) .. '\n'
+    .. 'cleanup() { [ -z "$watch" ] || kill "$watch" 2>/dev/null; [ -z "$client" ] || kill "$client" 2>/dev/null; '
+    .. cancel_script .. '; }\n'
     .. "trap cleanup EXIT\ntrap 'exit 0' HUP INT TERM\n"
-    .. table.concat(argv, ' ') .. ' &\nclient=$!\nwait "$client"\nstatus=$?\nclient=\nexit "$status"'
+    .. table.concat(argv, ' ') .. ' &\nclient=$!\n(\n' .. CLIENT_WATCH .. ') &\nwatch=$!\n'
+    .. 'wait "$client"\nstatus=$?\nclient=\nexit "$status"'
   wezterm.background_child_process(wsl_argv { 'sh', '-c', script })
 end
 
@@ -270,15 +396,35 @@ config.bypass_mouse_reporting_modifiers = 'SHIFT'
 local PASTE_REMOTE_DIR = '.cache/wezterm-paste' -- relative to remote $HOME
 local PASTE_KEEP_DAYS = 7
 
--- ssh options that consume the following argument.
-local SSH_VALUE_OPTS = 'BbcDEeFIiJLlmOoPpQRSWw'
+local function process_name(info)
+  return ((info and (info.name or info.executable)) or ''):lower():match('[^/\\]+$')
+end
 
-local function ssh_host_of(pane)
-  local info = pane:get_foreground_process_info()
+-- WezTerm on Windows may report a tab started through WSL as wslhost.exe, or
+-- the conhost.exe below it; the wsl.exe that carries the command line is
+-- wslhost's parent. Only that shape is followed, at most two levels up.
+local function wsl_foreground(info)
+  local name = process_name(info)
+  if SSH_ROUTE ~= 'wsl' or (name ~= 'wslhost.exe' and name ~= 'conhost.exe') then return info end
+  local lookup = wezterm.procinfo and wezterm.procinfo.get_info_for_pid
+  local function parent(child) return lookup and child.ppid and lookup(child.ppid) or nil end
+  if name == 'conhost.exe' then
+    info = parent(info)
+    if process_name(info) ~= 'wslhost.exe' then return nil end
+  end
+  info = parent(info)
+  if process_name(info) ~= 'wsl.exe' then return nil end
+  return info
+end
+
+-- Passive (only which host a tab is on) accepts the options and WSL users
+-- that the tools refuse.
+local function ssh_host_of(pane, passive)
+  local info = wsl_foreground(pane:get_foreground_process_info())
   if not info or not info.argv then
     return nil
   end
-  local name = (info.name or ''):lower():match('[^/\\]+$')
+  local name = process_name(info)
   local argv, i = info.argv, 2
   local context = {}
   if name == 'wsl.exe' or name == 'wsl' then
@@ -290,6 +436,10 @@ local function ssh_host_of(pane)
         context.distro = argv[i + 1]; i = i + 2
       elseif arg:match('^%-%-distribution=') then
         context.distro = arg:match('^%-%-distribution=(.*)'); i = i + 1
+      elseif passive and (arg == '-u' or arg == '--user') then
+        i = i + 2
+      elseif passive and arg:match('^%-%-user=') then
+        i = i + 1
       elseif arg == '-u' or arg == '--user' or arg:match('^%-%-user=') then
         return nil, { refuse_options = true }
       elseif arg == '--cd' then
@@ -312,7 +462,7 @@ local function ssh_host_of(pane)
       -- the word, or the next argument when it ends the word (-p 22).
       for j = 2, #arg do
         if SSH_VALUE_OPTS:find(arg:sub(j, j), 1, true) then
-          if SSH_ROUTE == 'wsl' then return nil, { refuse_options = true } end
+          if SSH_ROUTE == 'wsl' and not passive then return nil, { refuse_options = true } end
           if j == #arg then
             i = i + 1
           end
@@ -782,16 +932,208 @@ end
 -- ports its shell tools serve (`forwards` on the host lists them; viz
 -- today). tmux's ⇅ is lit while it is open, and `viz open` on the host opens
 -- pages through it (below). The tunnel runs in the background, without a
--- console, and outlives WezTerm. A LocalForward for the same port in the
--- Windows ssh config stops it from starting. The host comes from the tab, as
--- for image paste, with the same PASTE_FALLBACK_HOST.
+-- console. It closes with the host's last tab (close_with_last_tab, below);
+-- in the Windows route it outlives WezTerm itself. A LocalForward for the
+-- same port in the Windows ssh config stops it from starting. The host comes
+-- from the tab, as for image paste, with the same PASTE_FALLBACK_HOST.
 local FORWARD_WAIT_SECONDS = 8
 
 -- The client ports Ctrl+Alt+P's tunnels forward, by host: the only ports a
 -- page may be opened on. Kept across config reloads.
-local function forwarded_ports()
-  wezterm.GLOBAL.forwarded_ports = wezterm.GLOBAL.forwarded_ports or {}
-  return wezterm.GLOBAL.forwarded_ports
+local function forwarded_ports() return global('forwarded_ports') end
+
+-- The panes on each host with open forwards, by pane id: the one that opened
+-- them, and any other found running ssh to the host. Kept across reloads.
+local function forward_panes() return global('forward_panes') end
+
+-- A host whose forwards are opening or closing, by the time it started: Ctrl+Alt+P
+-- and the last-tab close wait for each other, whatever user@ the tabs name.
+-- Every child they wait on is bounded (bounded_ssh), so an operation still
+-- running is never older than its longest path: in WSL, an opening with four
+-- forwards whose port check fails waits on the query (QUERY_SECONDS +
+-- LOCAL_MARGIN, 95 s) and 14 more children (the master check's two, four
+-- forwards, the hold check, the port check, the close, four cancels, the
+-- master check again) of at most LOCAL_SECONDS each, 280 s: 375 s in all; in
+-- Windows, the query (10 + 45 + QUERY_SECONDS s), the port check and a close
+-- (10 + 45 + REMOTE_SECONDS s), 223 s. An older mark was left by an operation
+-- that a reload or crash cut short, and is reclaimed. Each operation also
+-- takes a new generation, and only the latest may change anything: one that
+-- returns after a newer one started (possible only after a reclaim) leaves the
+-- host alone. And a close names the hold it ends (close_hold), so even a close
+-- that outlives the mark cannot end a newer opening's hold.
+local BUSY_SECONDS = 420
+local function forwards_key(host) return bare_host(host) end
+
+local function forwards_busy(host)
+  local since = (wezterm.GLOBAL.forward_busy or {})[forwards_key(host)]
+  return since ~= nil and os.time() - since < BUSY_SECONDS
+end
+
+local function begin_forwards_op(host)
+  local key = forwards_key(host)
+  local generation = ((wezterm.GLOBAL.forward_generation or {})[key] or 0) + 1
+  global('forward_generation')[key] = generation
+  global('forward_busy')[key] = os.time()
+  return generation
+end
+
+local function latest_forwards_op(host, generation)
+  return (wezterm.GLOBAL.forward_generation or {})[forwards_key(host)] == generation
+end
+
+local function end_forwards_op(host, generation)
+  if latest_forwards_op(host, generation) then global('forward_busy')[forwards_key(host)] = nil end
+end
+
+-- Readiness for an operation that owns the host: bounded, and recorded only
+-- while it still does. Returns whether the master is up, or nil when a newer
+-- operation took the host meanwhile.
+local function owned_ready(window, host, generation)
+  if SSH_ROUTE ~= 'wsl' then return true end
+  local ok, pid, err, failed = master_query(host, true)
+  if not latest_forwards_op(host, generation) then return nil end
+  master_apply(host, ok, pid, failed)
+  if not ok and window then master_toast(window, host, err, failed) end
+  return ok
+end
+
+-- The shared forwards an operation found open, to cancel those and no others.
+local function shared_specs(host)
+  local specs = {}
+  for _, spec in ipairs((wezterm.GLOBAL.shared_forwards or {})[host] or {}) do table.insert(specs, spec) end
+  return specs
+end
+
+-- Cancel SPECS on the shared master while the operation owns the host; false
+-- once it doesn't.
+local function cancel_owned(host, generation, specs)
+  for _, spec in ipairs(specs) do
+    if not latest_forwards_op(host, generation) then return false end
+    bounded_ssh(host, { '-O', 'cancel', '-L', spec })
+  end
+  return latest_forwards_op(host, generation)
+end
+
+-- The id of an opening's hold: OWNER.N. In WSL the owner is the master the
+-- hold shares, so a close can tell a newer hold of that master from another
+-- machine's; N is unique to the opening.
+local function new_hold_id(host, generation)
+  local owner = SSH_ROUTE == 'wsl' and ('m' .. ((wezterm.GLOBAL.ssh_masters or {})[host] or 0)) or 'w'
+  return owner .. '.' .. os.time() .. '-' .. generation
+end
+
+-- After the host's holds are closed and the operation's forwards cancelled,
+-- by the operation that owns the host: forget them.
+local function forget_forwards(host)
+  if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
+  if wezterm.GLOBAL.forward_holds then wezterm.GLOBAL.forward_holds[host] = nil end
+  forwarded_ports()[host] = nil
+  forward_panes()[host] = nil
+end
+
+-- Ctrl+Alt+P's work, owning the host as GENERATION: after each wait it goes
+-- on only while it still owns it.
+local function toggle_forwards(window, pane, host, fail, generation)
+  local function owned() return latest_forwards_op(host, generation) end
+  local function ready() return owned_ready(window, host, generation) end
+  if not ready() then return end
+
+  -- A login shell puts the dotfiles' bin on PATH. toggle closes open forwards
+  -- and prints "closed", or lists them.
+  local found = shared_specs(host)
+  local ok, out, err = bounded_ssh(host, nil, 'bash -lc "forwards toggle"', QUERY_SECONDS)
+  if not owned() then return end
+  if ok and (out or ''):match('^closed') then
+    if SSH_ROUTE == 'wsl' and not cancel_owned(host, generation, found) then return end
+    forget_forwards(host)
+    return window:toast_notification('Forward ports', host .. ': closed', nil, 3000)
+  end
+  local forwards = {}
+  for line in (out or ''):gmatch('[^\r\n]+') do
+    local name, port, target = line:match('^([%w%-]+)\t(%d+)\t([%w%._%-/:]+)\t[^\t]+$')
+    if name then
+      table.insert(forwards, { name = name, port = port, target = target })
+    end
+  end
+  if #forwards == 0 then
+    if not ready() then return end
+    return fail('No forwards from ' .. host .. ': ' .. (err or ''):gsub('%s+$', ''))
+  end
+
+  local tunnel_opts = {
+    '-n', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
+    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+  }
+  local ports, names, held, specs = {}, {}, {}, {}
+  local id = new_hold_id(host, generation)
+  for _, f in ipairs(forwards) do
+    local spec = '127.0.0.1:' .. f.port .. ':' .. f.target
+    table.insert(tunnel_opts, '-L'); table.insert(tunnel_opts, spec)
+    table.insert(specs, spec)
+    table.insert(ports, f.port)
+    table.insert(names, f.name .. ' ' .. f.port)
+    table.insert(held, f.name)
+  end
+  -- Undo a failed opening in WSL, while it still owns the host: end its hold
+  -- if it was started (CLOSE), cancel what was added unless a newer hold of
+  -- this master lives, forget the specs.
+  local function undo(added, close)
+    if close and owned() and not select(2, close_hold(host, id)) then added = {} end
+    if not cancel_owned(host, generation, added) then return false end
+    if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
+    return true
+  end
+  -- ssh joins the words after the host into the remote command. No double
+  -- quotes: Windows quotes this argument for cmd.exe in a way cmd doesn't read.
+  if SSH_ROUTE == 'wsl' then
+    local added = {}
+    for _, spec in ipairs(specs) do
+      local added_ok, _, add_err = bounded_ssh(host, { '-O', 'forward', '-L', spec })
+      if not owned() then return end
+      if not added_ok then
+        if not undo(added, false) or not ready() then return end
+        return fail('Could not forward ports on ' .. host .. ': ' .. (add_err or ''):gsub('%s+$', ''))
+      end
+      table.insert(added, spec)
+    end
+    global('shared_forwards')[host] = specs
+    host_ssh_background(host, { '-n', '-T', '-o', 'ClearAllForwardings=yes' },
+      "bash -lc 'forwards hold --shared --id " .. id .. ' ' .. table.concat(held, ' ') .. "'", specs, id)
+    -- The listener is bound before the background WSL process starts. Wait
+    -- for its hold too, so a failed hold cannot be reported as an open tunnel.
+    local hold_ok = bounded_ssh(host, nil,
+      "bash -lc 'for i in {1..40}; do forwards status >/dev/null && exit 0; sleep 0.2; done; exit 1'")
+    if not owned() then return end
+    if not hold_ok then
+      if not undo(specs, true) or not ready() then return end
+      return fail('The forward hold on ' .. host .. ' did not start.')
+    end
+  else
+    host_ssh_background(host, tunnel_opts, "bash -lc 'forwards hold --id " .. id .. ' ' .. table.concat(held, ' ') .. "'")
+  end
+
+  -- Report once every port answers (within FORWARD_WAIT_SECONDS: bounded too).
+  local wait = table.concat({
+    '$deadline = (Get-Date).AddSeconds(' .. FORWARD_WAIT_SECONDS .. ')',
+    'foreach ($p in @(' .. table.concat(ports, ',') .. ')) { while ($true) {',
+    '$c = New-Object Net.Sockets.TcpClient',
+    "try { if ($c.ConnectAsync('127.0.0.1', $p).Wait(250)) { break } } catch {} finally { $c.Close() }",
+    'if ((Get-Date) -gt $deadline) { exit 1 }',
+    'Start-Sleep -Milliseconds 200 } }',
+  }, '; ')
+  local answered = wezterm.run_child_process { 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', wait }
+  if not owned() then return end
+  if not answered then
+    if SSH_ROUTE == 'wsl' and not undo(specs, true) then return end
+    if not ready() then return end
+    return fail('The tunnel to ' .. host .. ' did not come up within ' .. FORWARD_WAIT_SECONDS .. ' s.')
+  end
+  forwarded_ports()[host] = ports
+  global('forward_holds')[host] = id
+  forward_panes()[host] = { [tostring(pane:pane_id())] = true }
+  if (wezterm.GLOBAL.forward_lost or {})[host] then wezterm.GLOBAL.forward_lost[host] = nil end
+  local note = ok and '' or ('; ' .. (err or ''):gsub('%s+$', ''))
+  window:toast_notification('Forward ports', host .. ': ' .. table.concat(names, ', ') .. note, nil, 4000)
 end
 
 local function forward_shell_tools(window, pane)
@@ -809,100 +1151,113 @@ local function forward_shell_tools(window, pane)
   if not host:match('^[%w%.%-_@]+$') then
     return fail('Unexpected characters in the SSH host: ' .. host)
   end
-  if not host_ready(window, host) then return end
-
-  -- A login shell puts the dotfiles' bin on PATH. toggle closes open forwards
-  -- and prints "closed", or lists them.
-  local ok, out, err = host_ssh(host, nil, 'bash -lc "forwards toggle"')
-  if ok and (out or ''):match('^closed') then
-    if SSH_ROUTE == 'wsl' then
-      for _, spec in ipairs((wezterm.GLOBAL.shared_forwards or {})[host] or {}) do
-        host_ssh(host, { '-O', 'cancel', '-L', spec })
-      end
-      if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
-    end
-    forwarded_ports()[host] = nil
-    return window:toast_notification('Forward ports', host .. ': closed', nil, 3000)
+  if forwards_busy(host) then
+    return fail(host .. ': its forwards are opening or closing; press again in a moment.')
   end
-  local forwards = {}
-  for line in (out or ''):gmatch('[^\r\n]+') do
-    local name, port, target = line:match('^([%w%-]+)\t(%d+)\t([%w%._%-/:]+)\t[^\t]+$')
-    if name then
-      table.insert(forwards, { name = name, port = port, target = target })
-    end
-  end
-  if #forwards == 0 then
-    if not host_ready(window, host) then return end
-    return fail('No forwards from ' .. host .. ': ' .. (err or ''):gsub('%s+$', ''))
-  end
-
-  local tunnel_opts = {
-    '-n', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
-    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
-  }
-  local ports, names, held, specs = {}, {}, {}, {}
-  for _, f in ipairs(forwards) do
-    local spec = '127.0.0.1:' .. f.port .. ':' .. f.target
-    table.insert(tunnel_opts, '-L'); table.insert(tunnel_opts, spec)
-    table.insert(specs, spec)
-    table.insert(ports, f.port)
-    table.insert(names, f.name .. ' ' .. f.port)
-    table.insert(held, f.name)
-  end
-  -- ssh joins the words after the host into the remote command. No double
-  -- quotes: Windows quotes this argument for cmd.exe in a way cmd doesn't read.
-  if SSH_ROUTE == 'wsl' then
-    local added = {}
-    for _, spec in ipairs(specs) do
-      local added_ok, _, add_err = host_ssh(host, { '-O', 'forward', '-L', spec })
-      if not added_ok then
-        for _, previous in ipairs(added) do host_ssh(host, { '-O', 'cancel', '-L', previous }) end
-        if not host_ready(window, host) then return end
-        return fail('Could not forward ports on ' .. host .. ': ' .. (add_err or ''):gsub('%s+$', ''))
-      end
-      table.insert(added, spec)
-    end
-    wezterm.GLOBAL.shared_forwards = wezterm.GLOBAL.shared_forwards or {}
-    wezterm.GLOBAL.shared_forwards[host] = specs
-    host_ssh_background(host, { '-n', '-T', '-o', 'ClearAllForwardings=yes' },
-      "bash -lc 'forwards hold --shared " .. table.concat(held, ' ') .. "'", specs)
-    -- The listener is bound before the background WSL process starts. Wait
-    -- for its hold too, so a failed hold cannot be reported as an open tunnel.
-    local hold_ok = host_ssh(host, nil,
-      "bash -lc 'for i in {1..40}; do forwards status >/dev/null && exit 0; sleep 0.2; done; exit 1'")
-    if not hold_ok then
-      host_ssh(host, nil, 'bash -lc "forwards close"')
-      for _, spec in ipairs(specs) do host_ssh(host, { '-O', 'cancel', '-L', spec }) end
-      wezterm.GLOBAL.shared_forwards[host] = nil
-      if not host_ready(window, host) then return end
-      return fail('The forward hold on ' .. host .. ' did not start.')
-    end
-  else
-    host_ssh_background(host, tunnel_opts, "bash -lc 'forwards hold " .. table.concat(held, ' ') .. "'")
-  end
-
-  -- Report once every port answers.
-  local wait = table.concat({
-    '$deadline = (Get-Date).AddSeconds(' .. FORWARD_WAIT_SECONDS .. ')',
-    'foreach ($p in @(' .. table.concat(ports, ',') .. ')) { while ($true) {',
-    '$c = New-Object Net.Sockets.TcpClient',
-    "try { if ($c.ConnectAsync('127.0.0.1', $p).Wait(250)) { break } } catch {} finally { $c.Close() }",
-    'if ((Get-Date) -gt $deadline) { exit 1 }',
-    'Start-Sleep -Milliseconds 200 } }',
-  }, '; ')
-  if not wezterm.run_child_process { 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', wait } then
-    if SSH_ROUTE == 'wsl' then
-      host_ssh(host, nil, 'bash -lc "forwards close"')
-      for _, spec in ipairs(specs) do host_ssh(host, { '-O', 'cancel', '-L', spec }) end
-      wezterm.GLOBAL.shared_forwards[host] = nil
-    end
-    if not host_ready(window, host) then return end
-    return fail('The tunnel to ' .. host .. ' did not come up within ' .. FORWARD_WAIT_SECONDS .. ' s.')
-  end
-  forwarded_ports()[host] = ports
-  local note = ok and '' or ('; ' .. (err or ''):gsub('%s+$', ''))
-  window:toast_notification('Forward ports', host .. ': ' .. table.concat(names, ', ') .. note, nil, 4000)
+  local generation = begin_forwards_op(host)
+  toggle_forwards(window, pane, host, fail, generation)
+  end_forwards_op(host, generation)
 end
+
+-- Forwards close with the last tab on their host. WezTerm has no event for a
+-- closed tab, so each status update (about once a second, per window) checks
+-- the panes that hold a host's forwards against the panes that still exist.
+-- That reads no process, and with no forwards open it lists no panes either.
+-- Once a host's known panes are all gone, the remaining panes' foreground
+-- processes are read: one running ssh to the host (however started, user@ and
+-- options aside) holds the forwards instead. With none for a minute, they
+-- close; a tab whose ssh is reconnecting, here or another window, keeps them
+-- by coming back within the minute. A tab switched away from is still open.
+-- WezTerm itself exiting runs nothing here; in the WSL route the hold's
+-- supervisor ends the hold then (host_ssh_background).
+local RECONNECT_GRACE = 60
+
+-- Close as Ctrl+Alt+P does. The host is marked busy, so Ctrl+Alt+P waits
+-- until this is done, and what is cancelled is what was open when it began;
+-- if a newer opening took the host meanwhile, the rest is left to it.
+local function close_forwards(window, host)
+  local generation = begin_forwards_op(host)
+  forward_panes()[host] = nil
+  global('forward_lost')[host] = nil
+  local specs, id = shared_specs(host), (wezterm.GLOBAL.forward_holds or {})[host]
+  -- A WSL master already gone or replaced took its forwards and hold with it
+  -- (recording that forgets the ports).
+  local up = owned_ready(nil, host, generation)
+  if up == nil then return end
+  local open = up and forwarded_ports()[host] ~= nil
+  local closed, cancel, err = true, false, nil
+  if open then
+    closed, cancel, err = close_hold(host, id)
+    if SSH_ROUTE == 'wsl' and cancel then cancel_owned(host, generation, specs) end
+  end
+  if not latest_forwards_op(host, generation) then return end
+  if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
+  if wezterm.GLOBAL.forward_holds then wezterm.GLOBAL.forward_holds[host] = nil end
+  forwarded_ports()[host] = nil
+  end_forwards_op(host, generation)
+  if open then
+    window:toast_notification('Forward ports', closed and (host .. ': closed with its last tab')
+      or (host .. ': could not close the forwards: ' .. (err or ''):gsub('%s+$', '')), nil, 3000)
+  end
+end
+
+local function close_with_last_tab(window)
+  local holders = wezterm.GLOBAL.forward_panes
+  if not holders then return end
+  local ports = wezterm.GLOBAL.forwarded_ports or {}
+  local hosts, dead = {}, false
+  for host in pairs(holders) do
+    if holders[host] ~= nil and ports[host] ~= nil then table.insert(hosts, host) else dead = true end
+  end
+  -- Closed hosts stay listed until the object is rewritten without them.
+  if dead then
+    local current = {}
+    for _, host in ipairs(hosts) do
+      current[host] = {}
+      for _, id in ipairs(set_keys(holders[host])) do current[host][id] = true end
+    end
+    wezterm.GLOBAL.forward_panes = current
+  end
+  if #hosts == 0 then return end
+  local function live_panes()
+    local live = {}
+    for _, mux_window in ipairs(wezterm.mux.all_windows()) do
+      for _, tab in ipairs(mux_window:tabs()) do
+        for _, p in ipairs(tab:panes()) do live[tostring(p:pane_id())] = p end
+      end
+    end
+    return live
+  end
+  local live = live_panes()
+  for _, host in ipairs(hosts) do
+    -- Read afresh: closing an earlier host waited on child processes.
+    local panes = forward_panes()[host]
+    if panes ~= nil and forwarded_ports()[host] ~= nil and not forwards_busy(host) then
+      local kept, changed = {}, false
+      for _, id in ipairs(set_keys(panes)) do
+        if live[id] then kept[id] = true else changed = true end
+      end
+      if not next(kept) then
+        for id, p in pairs(live) do
+          local ok, on = pcall(ssh_host_of, p, true)
+          if ok and on and bare_host(on) == bare_host(host) then kept[id] = true end
+        end
+      end
+      local lost = (wezterm.GLOBAL.forward_lost or {})[host]
+      if next(kept) then
+        if changed then forward_panes()[host] = kept end
+        if lost then wezterm.GLOBAL.forward_lost[host] = nil end
+      elseif not lost then
+        global('forward_lost')[host] = os.time()
+      elseif os.time() - lost >= RECONNECT_GRACE then
+        close_forwards(window, host)
+        live = live_panes() -- tabs may have come or gone while it waited
+      end
+    end
+  end
+end
+
+wezterm.on('update-status', close_with_last_tab)
 
 -- `viz open` on the host sets the user variable viz_open to "PORT PATH" (a
 -- sign-in path that lands on the page). Any program in a visible pane can
@@ -933,8 +1288,8 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
     if host and not host_ready(window, host) then return end
     candidates = host and { forwarded_ports()[host] or {} } or {}
   end
-  for _, ports in pairs(candidates) do
-    for _, p in ipairs(ports) do
+  for _, key in ipairs(set_keys(candidates)) do
+    for _, p in ipairs(candidates[key]) do
       known = known or p == port
     end
   end
