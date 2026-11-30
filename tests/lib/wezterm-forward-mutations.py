@@ -63,6 +63,27 @@ mutations = [
         "opened forwards while their close was pending",
     ),
     (
+        "last-tab-busy-host",
+        source.replace("  local key = bare_host(host)\n  local generation", "  local key = host\n  local generation", 1)
+        .replace("(wezterm.GLOBAL.forward_busy or {})[bare_host(host)]", "(wezterm.GLOBAL.forward_busy or {})[host]", 1),
+        "a user@host tab opened forwards while their close was pending",
+    ),
+    (
+        "last-tab-generation",
+        source.replace("  if not latest_forwards_op(host, generation) then return end\n", "", 1),
+        "a stale close forgot the reopened forwards",
+    ),
+    (
+        "last-tab-fresh-panes",
+        source.replace("        live = live_panes() -- tabs may have come or gone while it waited\n", "", 1),
+        "hostz closed on panes listed before hosta's close waited",
+    ),
+    (
+        "client-watch-minute",
+        source.replace('[ "$empty" -le "$polls" ]', '[ "$empty" -lt "$polls" ]', 1),
+        "the watch closed before a full minute without the tab",
+    ),
+    (
         "last-tab-idle",
         source.replace("if holders[host] ~= nil and ports[host] ~= nil then", "if true then", 1),
         "idle after the close",

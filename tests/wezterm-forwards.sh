@@ -483,6 +483,55 @@ for _, r in ipairs { 'windows', 'wsl' } do
   calls, toasts = {}, {}
   pane_argv = on('devbox'); press(config)
   if not GLOBAL.forwarded_ports.devbox then fail(r .. ': could not reopen after the close') end
+
+  -- The same from a tab on the host as user@host: the same host, refused too.
+  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  during_calls, during_background = nil, nil
+  on_close = function()
+    local before = #calls
+    pane_id, pane_argv, background = 9, on('you@devbox'), nil
+    press(config)
+    during_calls, during_background = #calls - before, background
+  end
+  tick(GRACE)
+  if during_calls ~= 0 or during_background then fail(r .. ': a user@host tab opened forwards while their close was pending') end
+
+  -- A close still pending past the busy mark's expiry (as after a reload) lets
+  -- a new opening through; the old close, when it returns, must leave it alone.
+  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  local reopened_at
+  on_close = function()
+    clock = clock + 61
+    pane_id, pane_argv = 9, on('devbox')
+    press(config)
+    reopened_at = #calls
+  end
+  tick(GRACE)
+  if not reopened_at then fail(r .. ': the close did not run') end
+  local late = 0
+  for i = reopened_at + 1, #calls do if has(calls[i], 'cancel') then late = late + 1 end end
+  if late ~= 0 then fail(r .. ': a stale close cancelled the reopened forwards') end
+  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': a stale close forgot the reopened forwards') end
+  if r == 'wsl' and not GLOBAL.shared_forwards.devbox then fail('wsl: a stale close forgot the reopened shared forwards') end
+  if not holds('devbox', 9) then fail(r .. ': a stale close forgot the reopened tab') end
+  calls, toasts = {}, {}
+  mux_panes = { tab(9, on('devbox')) }; tick(); tick(GRACE)
+  if remote_closes('devbox') ~= 0 then fail(r .. ': the reopened forwards closed with their tab open') end
+
+  -- While one host's close waits on the host, another host's tab comes back:
+  -- that host is judged on the panes as they are after the wait.
+  fresh(); open('hosta', 1); open('hostz', 2)
+  mux_panes = { tab(2, on('hostz')) }; tick()
+  mux_panes = {}; tick()
+  on_close = function()
+    mux_panes = { tab(3, on('hostz')) }
+    clock = clock + 2
+  end
+  tick(GRACE - 1)
+  if remote_closes('hosta') ~= 1 then fail(r .. ': hosta closes: ' .. remote_closes('hosta')) end
+  if remote_closes('hostz') ~= 0 or not GLOBAL.forwarded_ports.hostz then
+    fail(r .. ': hostz closed on panes listed before hosta\'s close waited')
+  end
 end
 
 -- WSL: a master already gone took its forwards and hold with it; quiet.
@@ -582,6 +631,29 @@ kill -0 "$supervisor" 2>/dev/null || { echo 'FAIL: user@host tab did not count a
 rm -rf "$TEST_ROOT/proc/111"
 ended 5 || { kill "$supervisor"; echo 'FAIL: hold outlived the last interactive client' >&2; exit 1; }
 closed || { echo "FAIL: last client gone, but not closed: $(cat "$TEST_ROOT/watch.log")" >&2; exit 1; }
+# A client gone just before a poll and back before a full minute (here three
+# polls) keeps the hold: the minute counts from the first poll that saw none.
+# A sleep shim removes the tab at the end of the second sleep and restores it
+# at the end of the fifth, around the checks the watch makes after them.
+mkdir -p "$TEST_ROOT/sleepbin"
+cat > "$TEST_ROOT/sleepbin/sleep" <<'SLEEP'
+#!/bin/sh
+[ "$1" = 0.1 ] || exec /bin/sleep "$@"
+n=$(($(cat "$SLEEP_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$SLEEP_COUNT"
+/bin/sleep 0.1
+[ "$n" != 2 ] || mv "$SLEEP_CLIENT" "$SLEEP_AWAY"
+[ "$n" != 5 ] || mv "$SLEEP_AWAY" "$SLEEP_CLIENT"
+SLEEP
+chmod +x "$TEST_ROOT/sleepbin/sleep"
+not_tabs; proc 130 ssh ssh -tA devbox
+: > "$TEST_ROOT/watch.log"; rm -f "$TEST_ROOT/sleeps"
+PATH="$TEST_ROOT/sleepbin:$TEST_ROOT/bin:$PATH" SLEEP_COUNT="$TEST_ROOT/sleeps" SLEEP_CLIENT="$TEST_ROOT/proc/130" SLEEP_AWAY="$TEST_ROOT/away-130" \
+  SHIM_LOG="$TEST_ROOT/watch.log" SHIM_PID=73 SHIM_HOLD=30 sh "$TEST_ROOT/watch.sh" & supervisor=$!
+for _ in $(seq 50); do [[ "$(cat "$TEST_ROOT/sleeps" 2>/dev/null)" -ge 7 ]] && break; sleep 0.1; done
+kill -0 "$supervisor" 2>/dev/null || { echo 'FAIL: the watch closed before a full minute without the tab' >&2; exit 1; }
+! grep -q 'forwards close' "$TEST_ROOT/watch.log" || { echo 'FAIL: the watch closed before a full minute without the tab' >&2; exit 1; }
+rm -rf "$TEST_ROOT/proc/130"
+ended 5 || { kill "$supervisor"; echo 'FAIL: hold outlived the tab that came back' >&2; exit 1; }
 # Opened from a user@host tab: that same tab still counts, past the deadline.
 sed 's|^procs=/proc poll=10 polls=6$|procs='"$TEST_ROOT"'/proc poll=0.1 polls=3|' "$TEST_ROOT/supervisor-user.sh" > "$TEST_ROOT/watch-user.sh"
 not_tabs; proc 120 ssh ssh -tA you@devbox

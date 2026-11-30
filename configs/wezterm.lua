@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '62219653035e'
+local CONFIG_REVISION = '0be5fdec822e'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -209,7 +209,8 @@ local function bare_host(host) return (host:match('@([^@]*)$') or host):lower() 
 -- A shared hold is a channel on the master. When it ends (including a remote
 -- `forwards close`), its supervisor cancels exactly the forwards it added.
 -- It also ends the hold, as Ctrl+Alt+P's close does, once WSL has had no
--- interactive ssh to the host for a minute (six polls ten seconds apart), so
+-- interactive ssh to the host for a minute (six more polls ten seconds apart
+-- after the first that found none), so
 -- forwards close with the last tab even when WezTerm itself has exited. An
 -- interactive client is a process of this user named ssh whose destination
 -- is the host (user@ and case aside); the master (its title), every ssh this
@@ -241,9 +242,9 @@ clients() {
   done
   return 1
 }
-left=$polls
+empty=0
 while sleep "$poll" && kill -0 "$supervisor" 2>/dev/null; do
-  if clients; then left=$polls; else left=$((left - 1)); [ "$left" -gt 0 ] || { kill "$supervisor"; exit 0; }; fi
+  if clients; then empty=0; else empty=$((empty + 1)); [ "$empty" -le "$polls" ] || { kill "$supervisor"; exit 0; }; fi
 done
 ]=]
 
@@ -866,12 +867,30 @@ local function forwarded_ports() return global('forwarded_ports') end
 local function forward_panes() return global('forward_panes') end
 
 -- A host whose forwards are opening or closing, by the time it started: Ctrl+Alt+P
--- and the last-tab close wait for each other. Older marks (a reload cut the
--- operation short) don't count.
+-- and the last-tab close wait for each other, whatever user@ the tabs name.
+-- Older marks (a reload cut the operation short) don't count. Each operation
+-- takes a new generation, and only the latest may finish: one that returns
+-- after a newer one started changes nothing.
 local BUSY_SECONDS = 60
 local function forwards_busy(host)
-  local since = (wezterm.GLOBAL.forward_busy or {})[host]
+  local since = (wezterm.GLOBAL.forward_busy or {})[bare_host(host)]
   return since ~= nil and os.time() - since < BUSY_SECONDS
+end
+
+local function begin_forwards_op(host)
+  local key = bare_host(host)
+  local generation = ((wezterm.GLOBAL.forward_generation or {})[key] or 0) + 1
+  global('forward_generation')[key] = generation
+  global('forward_busy')[key] = os.time()
+  return generation
+end
+
+local function latest_forwards_op(host, generation)
+  return (wezterm.GLOBAL.forward_generation or {})[bare_host(host)] == generation
+end
+
+local function end_forwards_op(host, generation)
+  if latest_forwards_op(host, generation) then global('forward_busy')[bare_host(host)] = nil end
 end
 
 -- After the host's holds are closed: cancel what the shared master forwards
@@ -996,9 +1015,9 @@ local function forward_shell_tools(window, pane)
   if forwards_busy(host) then
     return fail(host .. ': its forwards are opening or closing; press again in a moment.')
   end
-  global('forward_busy')[host] = os.time()
+  local generation = begin_forwards_op(host)
   toggle_forwards(window, pane, host, fail)
-  global('forward_busy')[host] = nil
+  end_forwards_op(host, generation)
 end
 
 -- Forwards close with the last tab on their host. WezTerm has no event for a
@@ -1015,9 +1034,10 @@ end
 local RECONNECT_GRACE = 60
 
 -- Close as Ctrl+Alt+P does. The host is marked busy, so Ctrl+Alt+P waits
--- until this is done, and what is cancelled is what was open when it began.
+-- until this is done, and what is cancelled is what was open when it began;
+-- if a newer opening took the host meanwhile, the rest is left to it.
 local function close_forwards(window, host)
-  global('forward_busy')[host] = os.time()
+  local generation = begin_forwards_op(host)
   forward_panes()[host] = nil
   global('forward_lost')[host] = nil
   local specs = {}
@@ -1025,16 +1045,20 @@ local function close_forwards(window, host)
   local closed, err = true, nil
   -- A WSL master already gone or replaced took its forwards and hold with it
   -- (host_ready then forgets the ports itself).
-  local open = host_ready(nil, host) and forwarded_ports()[host] ~= nil
+  local open = host_ready(nil, host) and latest_forwards_op(host, generation) and forwarded_ports()[host] ~= nil
   if open then
     closed, _, err = host_ssh(host, nil, 'bash -lc "forwards close"')
     if SSH_ROUTE == 'wsl' then
-      for _, spec in ipairs(specs) do host_ssh(host, { '-O', 'cancel', '-L', spec }) end
+      for _, spec in ipairs(specs) do
+        if not latest_forwards_op(host, generation) then break end
+        host_ssh(host, { '-O', 'cancel', '-L', spec })
+      end
     end
   end
+  if not latest_forwards_op(host, generation) then return end
   if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
   forwarded_ports()[host] = nil
-  global('forward_busy')[host] = nil
+  end_forwards_op(host, generation)
   if open then
     window:toast_notification('Forward ports', closed and (host .. ': closed with its last tab')
       or (host .. ': could not close the forwards: ' .. (err or ''):gsub('%s+$', '')), nil, 3000)
@@ -1059,12 +1083,16 @@ local function close_with_last_tab(window)
     wezterm.GLOBAL.forward_panes = current
   end
   if #hosts == 0 then return end
-  local live = {}
-  for _, mux_window in ipairs(wezterm.mux.all_windows()) do
-    for _, tab in ipairs(mux_window:tabs()) do
-      for _, p in ipairs(tab:panes()) do live[tostring(p:pane_id())] = p end
+  local function live_panes()
+    local live = {}
+    for _, mux_window in ipairs(wezterm.mux.all_windows()) do
+      for _, tab in ipairs(mux_window:tabs()) do
+        for _, p in ipairs(tab:panes()) do live[tostring(p:pane_id())] = p end
+      end
     end
+    return live
   end
+  local live = live_panes()
   for _, host in ipairs(hosts) do
     -- Read afresh: closing an earlier host waited on child processes.
     local panes = forward_panes()[host]
@@ -1087,6 +1115,7 @@ local function close_with_last_tab(window)
         global('forward_lost')[host] = os.time()
       elseif os.time() - lost >= RECONNECT_GRACE then
         close_forwards(window, host)
+        live = live_panes() -- tabs may have come or gone while it waited
       end
     end
   end
