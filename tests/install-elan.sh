@@ -44,7 +44,25 @@ EOF
 chmod +x "$TEST_ROOT/bin/curl"
 export TEST_ROOT
 source "$ROOT/lib/install.sh"
-run_installer elan >/dev/null
+source "$ROOT/lib/profile.sh"
+profile_reset
+PROFILE[tier]=bash
+profile_save
+profile_before="$(sha256sum "$DOTFILES_PROFILE_FILE" | cut -d ' ' -f1)"
+# The clean-install scenario starts with a bash-tier profile. --only narrows
+# that profile, so a one-off work-tier setup selects elan and preserves it.
+# Fail if the component-only install attempts any host package mutation.
+for command in sudo apt-get; do
+    cat > "$TEST_ROOT/bin/$command" <<'EOF'
+#!/bin/sh
+echo 'Unexpected package mutation in component-only elan install' >&2
+exit 97
+EOF
+    chmod +x "$TEST_ROOT/bin/$command"
+done
+DOTFILES_KEEP_PROFILE=1 "$ROOT/setup.sh" --work --only elan > "$TEST_ROOT/setup-elan.log" 2>&1 \
+    || fail "one-off elan setup failed: $(<"$TEST_ROOT/setup-elan.log")"
+assert_eq "$(sha256sum "$DOTFILES_PROFILE_FILE" | cut -d ' ' -f1)" "$profile_before" "one-off setup preserves bash profile"
 [[ -x "$HOME/.elan/bin/elan" && -x "$HOME/.elan/bin/lake" ]] || fail "elan commands not installed"
 grep -q "releases/download/v$version/elan-.*-unknown-linux-gnu.tar.gz" "$TEST_ROOT/curl-calls" || fail "download was not pinned"
 obs="$($ROOT/installers/install-elan.sh --observe)"

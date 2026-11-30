@@ -9,9 +9,13 @@ a Lean toolchain.
 
 ```bash
 ./setup.sh --work
-dotfiles apply --only elan            # install just elan in an existing setup
+dotfiles apply --only elan            # update/install elan with a work-tier profile
 dotfiles apply --only elan --reinstall=elan  # adopt an existing ~/.elan
 ```
+
+The `apply` commands use the machine's saved work-tier profile. To install only
+elan while preserving a lower-tier profile, use
+`DOTFILES_KEEP_PROFILE=1 ./setup.sh --work --only elan`.
 
 An existing elan is preserved until explicitly adopted. Adoption and later
 updates replace its commands while retaining `~/.elan/settings.toml` and all
