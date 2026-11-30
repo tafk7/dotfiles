@@ -152,6 +152,13 @@ for _, args in ipairs {
   { 'wsl.exe', '-d', 'Ubuntu', '--exec', '/usr/bin/ssh', '-t', 'dev' },
   { 'wsl.exe', '--', 'ssh', '--', 'dev' },
   { 'wsl.exe', '--distribution=Ubuntu', '--cd', '~', 'ssh', 'dev' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA' },
+  { 'wsl.exe', 'ssh', 'dev', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', 'dev', '--', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', '--', 'dev', '-p2222' },
+  { 'wsl.exe', 'ssh', 'dev', '--', '-p2222' },
+  { 'wsl.exe', 'ssh', 'dev', '-', '-lroot' },
 } do
   reset('wsl'); argv = args
   event('dl_fetch', '123456abcdef/report.txt')
@@ -171,6 +178,10 @@ for _, args in ipairs {
   { 'wsl.exe', 'ssh', '-F', 'other.conf', 'dev' },
   { 'wsl.exe', 'ssh', '-oControlPath=/tmp/other', 'dev' },
   { 'wsl.exe', 'ssh', '-S', '/tmp/other', 'dev' },
+  { 'wsl.exe', 'ssh', 'dev', '-l', 'root' },
+  { 'wsl.exe', 'ssh', 'dev', '-p', '2222' },
+  { 'wsl.exe', 'ssh', 'dev', '-oUser=root' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA', '-Jjump' },
   { 'wsl.exe', '--user', 'another', 'ssh', 'dev' },
   { 'wsl.exe', '--user=another', '--exec', 'ssh', 'dev' },
 } do

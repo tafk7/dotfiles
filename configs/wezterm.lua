@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'b2fb25130b20'
+local CONFIG_REVISION = 'bf2327ded785'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -302,11 +302,12 @@ local function ssh_host_of(pane)
     i = i + 1
   end
   if name ~= 'ssh.exe' and name ~= 'ssh' then return nil end
+  local host
   while i <= #argv do
     local arg = argv[i]
     if arg == '--' then
-      return argv[i + 1], context
-    elseif arg:sub(1, 1) == '-' then
+      return host or argv[i + 1], context
+    elseif arg:sub(1, 1) == '-' and (#arg > 1 or SSH_ROUTE == 'windows') then
       -- Flags may be bundled (-tA). A value-taking flag consumes the rest of
       -- the word, or the next argument when it ends the word (-p 22).
       for j = 2, #arg do
@@ -319,11 +320,15 @@ local function ssh_host_of(pane)
         end
       end
     else
-      return arg, context
+      -- OpenSSH also reads options after the destination, until a remote
+      -- command begins. Keep Windows' existing first-host parsing unchanged.
+      if host then return host, context end
+      host = arg
+      if SSH_ROUTE ~= 'wsl' then return host, context end
     end
     i = i + 1
   end
-  return nil
+  return host, context
 end
 
 -- Shared tools resolve the alias in the selected WSL user's SSH config.

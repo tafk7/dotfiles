@@ -191,11 +191,17 @@ viz_open('21001 /')
 if opened[1] ~= 'http://127.0.0.1:21001/' then fail('WSL forward not recorded') end
 
 -- Rejected connection identity cannot toggle or open a page on another master.
-for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
-  calls, toasts = {}, {}
-  pane_argv = { 'wsl.exe', 'ssh', '-p22', 'devbox' }; perform()
-  if #calls ~= 0 or #toasts ~= 1 or not toasts[1]:find('start the tab as ssh ALIAS', 1, true) then
-    fail('connection options were silently discarded')
+for _, args in ipairs {
+  { 'wsl.exe', 'ssh', '-p22', 'devbox' },
+  { 'wsl.exe', 'ssh', 'devbox', '-l', 'root' },
+  { 'wsl.exe', 'ssh', 'devbox', '-p', '2222' },
+} do
+  for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
+    calls, toasts = {}, {}
+    pane_argv = args; perform()
+    if #calls ~= 0 or #toasts ~= 1 or not toasts[1]:find('start the tab as ssh ALIAS', 1, true) then
+      fail('connection options were silently discarded')
+    end
   end
 end
 for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
