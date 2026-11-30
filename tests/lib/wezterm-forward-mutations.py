@@ -7,9 +7,9 @@ import sys
 
 repo, temporary = map(Path, sys.argv[1:])
 source = (repo / "configs/wezterm.lua").read_text()
-close = '      host_ssh(host, nil, \'bash -lc "forwards close"\')\n'
-assert source.count(close) == 2
-parts = source.split(close)
+undo = "undo(specs, true)"
+assert source.count(undo) == 2
+parts = source.split(undo)
 mutations = [
     (
         "same-master",
@@ -18,12 +18,12 @@ mutations = [
     ),
     (
         "hold-failure-close",
-        parts[0] + parts[1] + close + parts[2],
+        parts[0] + "undo(specs, false)" + parts[1] + undo + parts[2],
         "failed hold left remote hold running",
     ),
     (
         "localhost-failure-close",
-        parts[0] + close + parts[1] + parts[2],
+        parts[0] + undo + parts[1] + "undo(specs, false)" + parts[2],
         "unreachable listener left remote hold running",
     ),
     (
@@ -64,8 +64,8 @@ mutations = [
     ),
     (
         "last-tab-busy-host",
-        source.replace("  local key = bare_host(host)\n  local generation", "  local key = host\n  local generation", 1)
-        .replace("(wezterm.GLOBAL.forward_busy or {})[bare_host(host)]", "(wezterm.GLOBAL.forward_busy or {})[host]", 1),
+        source.replace("local function forwards_key(host) return bare_host(host) end",
+                       "local function forwards_key(host) return host end", 1),
         "a user@host tab opened forwards while their close was pending",
     ),
     (
@@ -82,6 +82,45 @@ mutations = [
         "client-watch-minute",
         source.replace('[ "$empty" -le "$polls" ]', '[ "$empty" -lt "$polls" ]', 1),
         "the watch closed before a full minute without the tab",
+    ),
+    (
+        "busy-bound",
+        source.replace("local BUSY_SECONDS = 360\n", "local BUSY_SECONDS = 60\n", 1),
+        "a press a minute into a live close ran",
+    ),
+    (
+        "toggle-owned",
+        source.replace("  if not owned() then return end\n  if ok and (out or ''):match('^closed') then",
+                       "  if ok and (out or ''):match('^closed') then", 1),
+        "a stale toggle",
+    ),
+    (
+        "readiness-owned",
+        source.replace(
+            "  local ok, pid, err, failed = master_query(host, true)\n"
+            "  if not latest_forwards_op(host, generation) then return nil end\n"
+            "  master_apply(host, ok, pid, failed)\n",
+            "  local ok, pid, err, failed = master_query(host, true)\n"
+            "  master_apply(host, ok, pid, failed)\n"
+            "  if not latest_forwards_op(host, generation) then return nil end\n",
+            1,
+        ),
+        "a stale readiness check",
+    ),
+    (
+        "bound-host",
+        source.replace("command and ('timeout ' .. REMOTE_SECONDS .. ' ' .. command)", "command", 1),
+        "forwards query",
+    ),
+    (
+        "bound-wsl",
+        source.replace("local argv = { 'timeout', tostring(LOCAL_SECONDS) }", "local argv = {}", 1),
+        "a child without its limit",
+    ),
+    (
+        "bound-windows",
+        source.replace("'-o', 'ConnectTimeout=10',\n", "\n", 1),
+        "an ssh without its limits",
     ),
     (
         "last-tab-idle",

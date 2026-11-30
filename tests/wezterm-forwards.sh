@@ -16,7 +16,8 @@ local config_path = arg[1]
 local calls, opened, toasts, background, pane_argv
 local pane_id, mux_panes = 1, nil   -- the pressing pane's id; the panes WezTerm's mux lists
 local mux_windows                   -- or the mux's windows, each a list of panes
-local mux_reads, process_reads, on_close = 0, 0, nil
+local mux_reads, process_reads = 0, 0
+local hooks, toggle_replies = {}, {}   -- text -> run once inside a call naming it; outputs for the next toggles
 local clock, real_time = 1000, os.time
 os.time = function(t) if t then return real_time(t) end return clock end
 
@@ -70,7 +71,24 @@ local handlers, GLOBAL = {}, new_global({})   -- GLOBAL outlives config reloads,
 local master_ok, master_pid, add_fail_port, hold_ready = true, '73', nil, true
 local function has_value(list, value) for _, v in ipairs(list) do if v == value then return true end end return false end
 
+local respond
 local function reset(forwards_out, forwards_ok, port_ok, route, distro)
+  respond = function(argv)
+    local out = forwards_out
+    if argv[#argv]:find('forwards toggle', 1, true) and #toggle_replies > 0 then out = table.remove(toggle_replies, 1) end
+    if argv[1] == 'wsl.exe' then
+      if has_value(argv, 'check') then return master_ok, '', master_ok and ('Master running (pid=' .. master_pid .. ')') or 'no master' end
+      if has_value(argv, 'forward') then
+        return not (add_fail_port and table.concat(argv, ' '):find(add_fail_port, 1, true)), '', 'bind failed'
+      end
+      if has_value(argv, 'cancel') then return true, '', '' end
+      if argv[#argv]:find('forwards status', 1, true) then return hold_ready, '', '' end
+      return forwards_ok, out, forwards_ok and '' or 'viz forward failed'
+    end
+    if argv[1] == 'ssh' then return forwards_ok, out, forwards_ok and '' or 'viz forward failed' end
+    if argv[1] == 'powershell.exe' then return port_ok, '', '' end
+    return false, '', 'unexpected'
+  end
   calls, opened, toasts, background = {}, {}, {}, nil
   pane_argv = { 'ssh.exe', '-p', '22', 'devbox' }
   if route == 'wsl' then
@@ -90,21 +108,14 @@ local function reset(forwards_out, forwards_ok, port_ok, route, distro)
       -- transcript here focused on check/query/forward/cancel/readiness.
       if argv[1] == 'wsl.exe' and has_value(argv, '-G') then return true, 'controlpath /home/you/.ssh/cm-tab\n', '' end
       table.insert(calls, argv)
-      if on_close and argv[#argv] == 'bash -lc "forwards close"' then
-        local during = on_close; on_close = nil; during()   -- another callback runs during the await
+      local ok, out, err = respond(argv)
+      -- Another callback runs while this child is awaited: its result is
+      -- already decided, as a child's output can be pending.
+      local line = table.concat(argv, ' ')
+      for text, during in pairs(hooks) do
+        if line:find(text, 1, true) then hooks[text] = nil; during(); break end
       end
-      if argv[1] == 'wsl.exe' then
-        if has_value(argv, 'check') then return master_ok, '', master_ok and ('Master running (pid=' .. master_pid .. ')') or 'no master' end
-        if has_value(argv, 'forward') then
-          return not (add_fail_port and table.concat(argv, ' '):find(add_fail_port, 1, true)), '', 'bind failed'
-        end
-        if has_value(argv, 'cancel') then return true, '', '' end
-        if argv[#argv]:find('forwards status', 1, true) then return hold_ready, '', '' end
-        return forwards_ok, forwards_out, forwards_ok and '' or 'viz forward failed'
-      end
-      if argv[1] == 'ssh' then return forwards_ok, forwards_out, forwards_ok and '' or 'viz forward failed' end
-      if argv[1] == 'powershell.exe' then return port_ok, '', '' end
-      return false, '', 'unexpected'
+      return ok, out, err
     end,
     background_child_process = function(argv) background = argv end,
     open_with = function(url) table.insert(opened, url) end,
@@ -149,7 +160,7 @@ local config = reset('viz\t21001\t/run/user/1001/viz/http.sock\thttp://127.0.0.1
 press(config)
 local query = calls[1]
 if not (query[1] == 'ssh' and has(query, 'BatchMode=yes') and has(query, 'ClearAllForwardings=yes')
-        and query[#query - 1] == 'devbox' and query[#query] == 'bash -lc "forwards toggle"') then
+        and query[#query - 1] == 'devbox' and query[#query] == 'timeout 15 bash -lc "forwards toggle"') then
   fail('forwards query: ' .. table.concat(query, ' '))
 end
 if not background then fail('no tunnel started') end
@@ -297,7 +308,7 @@ if not (#calls == 1 and not has(calls[1], '-d') and not background and #toasts =
 master_ok = true
 
 local function has_remote_close()
-  for _, a in ipairs(calls) do if a[#a] == 'bash -lc "forwards close"' then return true end end
+  for _, a in ipairs(calls) do if a[#a]:find('forwards close', 1, true) then return true end end
 end
 hold_ready = false
 press(reset(listing, true, true, 'wsl'))
@@ -333,7 +344,7 @@ if #opened ~= 0 or not toasts[1]:find('not forwarded', 1, true) then fail('repla
 -- a minute after it closes (a reconnect grace), and never for a tab still
 -- open, a tab that comes back within the minute, another host, or forwards
 -- never opened.
-local GRACE = 61
+local GRACE, BUSY = 61, 361
 local function tab(id, argv)
   local t = { argv = argv }
   t.pane_id = function() return id end
@@ -351,7 +362,7 @@ end
 local function remote_closes(host)
   local n = 0
   for _, a in ipairs(calls) do
-    if a[#a] == 'bash -lc "forwards close"' and a[#a - 1] == host then n = n + 1 end
+    if a[#a]:find('forwards close', 1, true) and a[#a - 1] == host then n = n + 1 end
   end
   return n
 end
@@ -470,7 +481,7 @@ for _, r in ipairs { 'windows', 'wsl' } do
   -- nothing it would start can be cancelled or forgotten by the old close.
   fresh(); open('devbox', 1); mux_panes = {}; tick()
   local during_calls, during_background
-  on_close = function()
+  hooks['forwards close'] = function()
     local before = #calls
     pane_id, pane_argv, background = 9, on('devbox'), nil
     press(config)
@@ -487,7 +498,7 @@ for _, r in ipairs { 'windows', 'wsl' } do
   -- The same from a tab on the host as user@host: the same host, refused too.
   fresh(); open('devbox', 1); mux_panes = {}; tick()
   during_calls, during_background = nil, nil
-  on_close = function()
+  hooks['forwards close'] = function()
     local before = #calls
     pane_id, pane_argv, background = 9, on('you@devbox'), nil
     press(config)
@@ -496,34 +507,132 @@ for _, r in ipairs { 'windows', 'wsl' } do
   tick(GRACE)
   if during_calls ~= 0 or during_background then fail(r .. ': a user@host tab opened forwards while their close was pending') end
 
-  -- A close still pending past the busy mark's expiry (as after a reload) lets
-  -- a new opening through; the old close, when it returns, must leave it alone.
+  -- Every child of an operation has a time limit, so a close still waiting a
+  -- minute later is live: a press then is refused, whatever the clock says.
+  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  during_calls, during_background = nil, nil
+  hooks['forwards close'] = function()
+    clock = clock + 61
+    local before = #calls
+    pane_id, pane_argv, background = 9, on('devbox'), nil
+    press(config); press(config)
+    during_calls, during_background = #calls - before, background
+  end
+  tick(GRACE)
+  if during_calls ~= 0 or during_background then fail(r .. ': a press a minute into a live close ran') end
+
+  -- Past BUSY seconds (a reload cut an operation short) a new opening may
+  -- start; an old close that returns after it must leave it alone.
+  local function survives(what, at)
+    local late = 0
+    for i = at + 1, #calls do if has(calls[i], 'cancel') then late = late + 1 end end
+    if late ~= 0 then fail(r .. ': ' .. what .. ' cancelled the reopened forwards') end
+    if not GLOBAL.forwarded_ports.devbox then fail(r .. ': ' .. what .. ' forgot the reopened forwards') end
+    if r == 'wsl' and not GLOBAL.shared_forwards.devbox then fail('wsl: ' .. what .. ' forgot the reopened shared forwards') end
+    if not holds('devbox', 9) then fail(r .. ': ' .. what .. ' forgot the reopened tab') end
+  end
   fresh(); open('devbox', 1); mux_panes = {}; tick()
   local reopened_at
-  on_close = function()
-    clock = clock + 61
+  hooks['forwards close'] = function()
+    clock = clock + BUSY
     pane_id, pane_argv = 9, on('devbox')
     press(config)
     reopened_at = #calls
   end
   tick(GRACE)
   if not reopened_at then fail(r .. ': the close did not run') end
-  local late = 0
-  for i = reopened_at + 1, #calls do if has(calls[i], 'cancel') then late = late + 1 end end
-  if late ~= 0 then fail(r .. ': a stale close cancelled the reopened forwards') end
-  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': a stale close forgot the reopened forwards') end
-  if r == 'wsl' and not GLOBAL.shared_forwards.devbox then fail('wsl: a stale close forgot the reopened shared forwards') end
-  if not holds('devbox', 9) then fail(r .. ': a stale close forgot the reopened tab') end
+  survives('a stale close', reopened_at)
   calls, toasts = {}, {}
   mux_panes = { tab(9, on('devbox')) }; tick(); tick(GRACE)
   if remote_closes('devbox') ~= 0 then fail(r .. ': the reopened forwards closed with their tab open') end
+
+  -- The same for Ctrl+Alt+P's own close: a minute in, a press is refused;
+  -- past BUSY seconds, the old toggle's "closed" leaves the new opening alone.
+  fresh(); open('devbox', 1)
+  during_calls = nil
+  toggle_replies = { 'closed\n' }
+  hooks['forwards toggle'] = function()
+    clock = clock + 61
+    local before = #calls
+    pane_id, pane_argv = 9, on('devbox')
+    press(config)
+    during_calls = #calls - before
+  end
+  pane_id, pane_argv = 1, on('devbox'); press(config)
+  if during_calls ~= 0 then fail(r .. ': a press a minute into a live toggle ran') end
+  if GLOBAL.forwarded_ports.devbox then fail(r .. ': the toggle did not close') end
+  fresh(); open('devbox', 1)
+  reopened_at = nil
+  toggle_replies = { 'closed\n' }
+  hooks['forwards toggle'] = function()
+    clock = clock + BUSY
+    pane_id, pane_argv = 9, on('devbox')
+    press(config)
+    reopened_at = #calls
+  end
+  pane_id, pane_argv = 1, on('devbox'); press(config)
+  if not reopened_at then fail(r .. ': the toggle did not run') end
+  survives('a stale toggle', reopened_at)
+
+  -- WSL: a stale readiness check (old master 73) returning after a newer
+  -- opening on master 74 records and clears nothing.
+  if r == 'wsl' then
+    fresh(); open('devbox', 1); mux_panes = {}; tick()
+    reopened_at = nil
+    hooks[' -O check '] = function()
+      clock = clock + BUSY
+      master_pid = '74'
+      pane_id, pane_argv = 9, on('devbox')
+      press(config)
+      reopened_at = #calls
+    end
+    tick(GRACE)
+    if not reopened_at then fail('wsl: the close did not check the master') end
+    survives('a stale readiness check', reopened_at)
+    if GLOBAL.ssh_masters.devbox ~= '74' then fail('wsl: a stale readiness check recorded master ' .. tostring(GLOBAL.ssh_masters.devbox)) end
+  end
+
+  -- Marks: one older than BUSY seconds with nothing live is reclaimed; a
+  -- younger one is not. A child cut off at its limit (it fails, printing
+  -- nothing) ends the operation and releases the host.
+  fresh(); GLOBAL.forward_busy = { devbox = clock - BUSY + 2 }; calls, toasts = {}, {}
+  pane_id, pane_argv = 1, on('devbox'); press(config)
+  if #calls ~= 0 or not (toasts[1] or ''):find('closing', 1, true) then fail(r .. ': a live mark did not hold') end
+  calls, toasts = {}, {}; clock = clock + 2; press(config)
+  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': an abandoned mark was not reclaimed') end
+  fresh(); config = reset('', false, true, r ~= 'windows' and r or nil)
+  pane_id, pane_argv = 1, on('devbox'); press(config)
+  if #toasts ~= 1 or (GLOBAL.forward_busy and GLOBAL.forward_busy.devbox) then fail(r .. ': a child cut off at its limit kept the host') end
+  config = reset(listing, true, true, r ~= 'windows' and r or nil)
+  calls, toasts = {}, {}; pane_argv = on('devbox'); press(config)
+  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': could not open after a cut-off child') end
+
+  -- Every child of an opening and a close has its limit: in WSL each runs
+  -- under timeout; a command on the host does too, login shell included;
+  -- Windows' ssh has a connect timeout and keepalives.
+  fresh(); calls = {}
+  pane_id, pane_argv = 1, on('devbox'); press(config)       -- an opening
+  toggle_replies = { 'closed\n' }; press(config)            -- Ctrl+Alt+P's close
+  pane_argv = on('devbox'); press(config); mux_panes = {}; tick(); tick(GRACE)   -- the last-tab close
+  if remote_closes('devbox') ~= 1 then fail(r .. ': the limits check missed the last-tab close') end
+  for _, a in ipairs(calls) do
+    local line = table.concat(a, ' ')
+    if a[1] == 'wsl.exe' then
+      local at
+      for i, x in ipairs(a) do if x == '--exec' then at = i end end
+      if not (at and a[at + 1] == 'timeout' and a[at + 2] == '20') then fail('wsl: a child without its limit: ' .. line) end
+    elseif a[1] == 'ssh' and not (has(a, 'ConnectTimeout=10') and has(a, 'ServerAliveInterval=15') and has(a, 'ServerAliveCountMax=3')) then
+      fail('windows: an ssh without its limits: ' .. line)
+    end
+    if a[#a]:find('forwards', 1, true) and not a[#a]:find('^timeout 15 ') then fail(r .. ': a host command without its limit: ' .. a[#a]) end
+  end
 
   -- While one host's close waits on the host, another host's tab comes back:
   -- that host is judged on the panes as they are after the wait.
   fresh(); open('hosta', 1); open('hostz', 2)
   mux_panes = { tab(2, on('hostz')) }; tick()
   mux_panes = {}; tick()
-  on_close = function()
+  hooks['forwards close'] = function()
     mux_panes = { tab(3, on('hostz')) }
     clock = clock + 2
   end
