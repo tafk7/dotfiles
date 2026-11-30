@@ -354,7 +354,7 @@ Set up a password-login laptop:
    distribution and set `SSH_WSL_DISTRO = 'Ubuntu'` if it is not the default.
 2. In that distribution, install dotfiles with `./setup.sh --bash`. It links
    `~/.ssh/config.d/20-wsl.conf`: sharing with a socket in WSL's filesystem,
-   five minutes of persistence after the last tab closes, 15-second
+   five minutes of persistence after the last SSH client ends, 15-second
    keepalives with three missed replies, quiet logging, and
    `SendEnv LC_TAFK_WEZTERM`. Machine-local overrides take precedence.
 3. Put the host alias in WSL's untracked `~/.ssh/config.local`. WSL has its
@@ -405,6 +405,13 @@ master only. With no connection they give one toast,
 the tab's SSH connection again to log in. A stopped forwarded tool produces
 no output in the tab. `forwards close` on the host also ends the shared hold;
 its client supervisor cancels those forwards without ending the tab.
+
+Closing the last tab starts the five-minute idle timer only when no other
+SSH clients remain. Open forwards keep a hold client on the master, so the
+login stays active without a time limit after the last tab closes. Close
+the forwards first (`forwards close` on the host or Ctrl+Alt+P) to let the
+master expire. WSL2 may stop an idle distribution sooner, ending the master
+before five minutes; brief tab reopening may therefore ask for a password.
 
 To return to Windows SSH, set `SSH_ROUTE = 'windows'`. The previous config
 copy from an update remains beside it as `.wezterm.lua.bak`.
