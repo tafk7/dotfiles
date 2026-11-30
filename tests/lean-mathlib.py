@@ -1,8 +1,10 @@
 """Offline Mathlib installs, including failures and concurrent publishers."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,8 +130,46 @@ else: sys.exit(2)
         self.tree.parent.mkdir(parents=True)
         self.tree.symlink_to(external, target_is_directory=True)
         self.call('install', COMMIT, ok=False)
+        self.call('remove', COMMIT, ok=False)
         self.assertEqual((external / 'keep').read_text(), 'keep')
         self.assertTrue(self.tree.is_symlink())
+
+    def test_remove_read_only_build_is_idempotent(self):
+        self.call('remove', COMMIT)
+        self.assertFalse(self.tree.parent.exists())
+        self.call('install', COMMIT)
+        self.call('remove', COMMIT)
+        self.assertFalse(self.tree.exists())
+        self.assertEqual(self.call('list'), '')
+        self.call('remove', COMMIT)
+        self.call('install', COMMIT)
+        self.assertTrue(self.tree.exists())
+        self.call('remove', 'release')
+        self.assertFalse(self.tree.exists())
+
+    def test_remove_refuses_paths_outside_root(self):
+        outside = self.home / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('keep')
+        self.call('remove', str(outside), ok=False)
+        self.call('remove', '../outside', ok=False)
+        self.assertEqual((outside / 'keep').read_text(), 'keep')
+
+    def test_remove_waits_for_build_lock(self):
+        self.call('install', COMMIT)
+        with (self.tree.parent / '.locks' / COMMIT).open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = subprocess.Popen([str(ROOT / 'bin/lean-mathlib'), 'remove', COMMIT],
+                                       env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(0.2)
+                self.assertIsNone(process.poll())
+                self.assertTrue(self.tree.exists())
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            _, error = process.communicate(timeout=15)
+            self.assertEqual(process.returncode, 0, error)
+            self.assertFalse(self.tree.exists())
 
     def test_concurrent_install(self):
         command = [str(ROOT / "bin/lean-mathlib"), "install", COMMIT]

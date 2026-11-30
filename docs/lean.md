@@ -28,6 +28,7 @@ upstream tag or commit:
 lean-mathlib install <mathlib-tag-or-commit>
 lean-mathlib path <full-mathlib-commit>
 lean-mathlib list
+lean-mathlib remove <mathlib-tag-or-commit>
 ```
 
 `install` resolves the revision to a full Git commit and fetches
@@ -45,6 +46,12 @@ lock. Different revisions coexist. `list` prints complete commits, one per
 line; `path` prints only complete installed builds. Full commits work offline
 for lookup and reuse; tags need an upstream lookup. A killed process can leave
 an ignored `.build-*` temporary directory; it never becomes an installed build.
+
+`remove` takes the same per-commit lock, restores owner write permission and
+removes that build. It succeeds if the build is already absent, and refuses
+paths or symlinks outside the build root. Stop projects using a build before
+removing it; the install/remove lock does not track active project consumers.
+Other revisions, Lean toolchains and downloaded cache files are retained.
 
 Read-only permissions prevent accidental edits by concurrent project sessions;
 the owning account can still deliberately change permissions or remove a

@@ -8,8 +8,9 @@ checks the frame they run on without Docker.
 The network-enabled clean-install scenario also installs the pinned elan
 archive, checks `lake` on a cleared Bash login PATH, and runs verification.
 `tests/install-elan.sh` covers both shells, adoption and failures offline;
-`tests/lean-mathlib.sh` uses fake Git and Lake for every helper operation and
-concurrent installs. Real Mathlib cache downloads are deliberately outside the
+`tests/lean-mathlib.sh` uses fake Git and Lake for every helper operation,
+concurrent installs and locked, idempotent removal of read-only builds.
+Real Mathlib cache downloads are deliberately outside the
 container suite because a full build is large and depends on a project-selected
 revision; an isolated manual probe can run `lean-mathlib install <revision>`
 with a temporary HOME and that home's `~/.elan/bin` on PATH.

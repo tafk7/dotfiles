@@ -115,10 +115,24 @@ def install(root, commit):
                 remove(staged)
 
 
+def uninstall(root, commit):
+    if not root.exists():
+        return
+    locks = root / ".locks"
+    locks.mkdir(exist_ok=True)
+    with (locks / commit).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = root / commit
+        if target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f"refusing to remove a build outside its root: {target}")
+        if target.exists():
+            remove(target)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "path"):
+    for name in ("install", "path", "remove"):
         commands.add_parser(name).add_argument("revision", metavar="REV")
     commands.add_parser("list")
     args = parser.parse_args()
@@ -132,6 +146,9 @@ def main():
         else:
             commit = resolve(args.revision)
             tree = root / commit
+            if args.command == "remove":
+                uninstall(root, commit)
+                return 0
             if args.command == "install":
                 tree = install(root, commit)
             elif not complete(tree, commit):
