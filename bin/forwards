@@ -111,7 +111,9 @@ hold() {
     [[ -z "$HOLD_SSHD" ]] || watch="$HOLD_SSHD"
     while kill -0 "$watch" 2>/dev/null; do
         printf '\n' 2>/dev/null || exit 0
-        sleep "$HEARTBEAT" >/dev/null 2>&1 & wait $! || true
+        # A killed hold must release its lock immediately, even while its
+        # heartbeat sleep is still running.
+        ( exec {HOLD_LOCK}>&-; exec sleep "$HEARTBEAT" ) >/dev/null 2>&1 & wait $! || true
     done
 }
 
