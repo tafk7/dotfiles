@@ -190,6 +190,13 @@ for _, perform in ipairs { function() press(config) end, function() viz_open('21
     fail('connection options were silently discarded')
   end
 end
+for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
+  calls, toasts = {}, {}
+  pane_argv = { 'wsl.exe', '-d', 'Another', 'ssh', 'devbox' }; perform()
+  if #calls ~= 0 or #toasts ~= 1 or not toasts[1]:find('WSL distribution mismatch', 1, true) then
+    fail('distribution mismatch addressed another master')
+  end
+end
 
 -- Reloaded config retains the exact specifications needed to cancel.
 press(reset('closed\n', true, true, 'wsl', 'Ubuntu'))

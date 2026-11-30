@@ -394,6 +394,11 @@ those can select a different connection or socket owner. The toast says
 “start the tab as ssh ALIAS”; a fallback host does not bypass that check.
 Flags such as `-tA` are supported.
 
+The tab and tools must use the same distribution. If the tab's `-d` differs
+from `SSH_WSL_DISTRO`, tools give a distribution-mismatch toast. An omitted
+distribution means WSL's current default; set the option and setting alike.
+If WSL cannot start, its error is shown in the toast.
+
 Ctrl+Alt+P, downloads, uploads, image paste, and config updates use the live
 master only. With no connection they give one toast,
 “dev: not connected; reconnect the tab”. After sleep or network loss, open

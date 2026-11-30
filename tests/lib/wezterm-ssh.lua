@@ -13,7 +13,7 @@ end
 local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
-local resolved_path, master_path
+local resolved_path, master_path, configured_distro, default_distro, child_failure
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
@@ -23,9 +23,15 @@ local pane = {
   get_foreground_process_info = function() return { name = argv[1], argv = argv } end,
   paste = function(_, path) pasted = path end,
 }
-local function reset(selected, overrides)
+local function executable(a)
+  if a[1] ~= 'wsl.exe' then return a[1] end
+  for i, value in ipairs(a) do if value == '--exec' then return a[i + 1] end end
+end
+local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
-  die_on_operation = nil
+  die_on_operation, child_failure = nil, nil
+  configured_distro, default_distro = distro, 'Ubuntu'
+  if distro == nil then configured_distro = 'Ubuntu' end
   resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
   local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'wb')); f:write(source); f:close()
   package.loaded.wezterm = {
@@ -38,7 +44,11 @@ local function reset(selected, overrides)
     on = function(event, fn) handlers[event] = fn end,
     run_child_process = function(a)
       table.insert(calls, a)
-      local tool = a[1] == 'wsl.exe' and a[5] or a[1]
+      local tool = executable(a)
+      if child_failure and (child_failure[1] == tool or child_failure[1] == 'check' and has(a, 'check')) then
+        return false, child_failure[2], child_failure[3]
+      end
+      if tool == 'printenv' then return true, default_distro .. '\n', '' end
       if tool == 'wslpath' then
         if bad_path then return false, '', 'path failure' end
         return true, (a[#a]:gsub('^(%a):', function(d) return '/drives/' .. d:lower() end):gsub('\\', '/')) .. '\r\n', ''
@@ -64,7 +74,11 @@ local function reset(selected, overrides)
     background_child_process = function() error('unexpected background process') end,
   }
   local customized = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = '" .. route .. "'")
-    :gsub('local SSH_WSL_DISTRO = nil', "local SSH_WSL_DISTRO = 'Ubuntu'")
+  if configured_distro then
+    customized = customized:gsub('local SSH_WSL_DISTRO = nil', function()
+      return 'local SSH_WSL_DISTRO = ' .. string.format('%q', configured_distro)
+    end)
+  end
   for name, value in pairs(overrides or {}) do
     customized = customized:gsub('local ' .. name .. ' = nil', function()
       return 'local ' .. name .. ' = ' .. string.format('%q', value)
@@ -81,11 +95,13 @@ local function update() handlers['augment-command-palette']()[2].action.callback
 local function transport_calls()
   local result = {}
   for _, a in ipairs(calls) do
-    local tool = a[1] == 'wsl.exe' and a[5] or a[1]
+    local tool = executable(a)
     if tool == 'ssh' or tool == 'scp' then
       table.insert(result, a)
       if route == 'wsl' then
-        eq(a[1], 'wsl.exe'); eq(a[2], '-d'); eq(a[3], 'Ubuntu'); eq(a[4], '--exec')
+        eq(a[1], 'wsl.exe')
+        if configured_distro then eq(a[2], '-d'); eq(a[3], configured_distro); eq(a[4], '--exec')
+        else eq(a[2], '--exec') end
         if not has(a, '-G') then
           assert(has(a, 'ControlMaster=no') and has(a, 'BatchMode=yes') and has(a, 'ProxyCommand=false'))
           assert(has(a, 'ControlPath=/home/you/.ssh/cm-tab'), 'did not pin the tab socket')
@@ -170,13 +186,66 @@ for _, args in ipairs {
   end
 end
 
+-- A tab in another distribution must never address this machine's master.
+for _, case in ipairs {
+  { 'Ubuntu', 'Another', 'Ubuntu', 0 },
+  { false, 'Another', 'Ubuntu', 1 },
+  { 'Another', false, 'Ubuntu', 1 },
+} do
+  reset('wsl', nil, case[1]); default_distro = case[3]
+  argv = case[2] and { 'wsl.exe', '--distribution=' .. case[2], 'ssh', 'dev' }
+    or { 'wsl.exe', 'ssh', 'dev' }
+  event('dl_fetch', '123456abcdef/report.txt')
+  eq(#calls, case[4]); eq(#toasts, 1)
+  assert(toasts[1]:find('WSL distribution mismatch', 1, true))
+  assert(toasts[1]:find('SSH_WSL_DISTRO', 1, true))
+end
+for _, case in ipairs {
+  { 'Ubuntu', 'ubuntu' }, { false, 'Ubuntu' }, { 'Ubuntu', false }, { false, false },
+} do
+  reset('wsl', nil, case[1])
+  argv = case[2] and { 'wsl.exe', '-d', case[2], '--exec', 'ssh', 'dev' }
+    or { 'wsl.exe', 'ssh', 'dev' }
+  event('dl_fetch', '123456abcdef/report.txt'); transport_calls()
+  assert(toasts[1]:find('Saved ', 1, true))
+end
+
+-- WSL itself reports launch errors as UTF-16, sometimes on stdout.
+local function utf16(units, be, bom)
+  local result = bom and (be and '\254\255' or '\255\254') or ''
+  for _, unit in ipairs(units) do
+    local lo, hi = unit % 256, math.floor(unit / 256)
+    result = result .. (be and string.char(hi, lo) or string.char(lo, hi))
+  end
+  return result
+end
+local units = { 87, 83, 76, 58, 32, 233, 32, 0xd83d, 0xde00, 13, 10 }
+for _, be in ipairs { false, true } do
+  for _, bom in ipairs { false, true } do
+    for _, failure in ipairs { 'ssh', 'check', 'printenv', 'wslpath' } do
+      reset('wsl')
+      argv = failure == 'printenv' and { 'wsl.exe', 'ssh', 'dev' }
+        or { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
+      child_failure = { failure, utf16(units, be, bom), '' }
+      event('dl_fetch', '123456abcdef/report.txt')
+      eq(#toasts, 1)
+      assert(toasts[1]:find('WSL: é 😀', 1, true), 'lost the decoded WSL error: ' .. toasts[1])
+      assert(not toasts[1]:find('%z'), 'NUL bytes reached the toast')
+    end
+  end
+end
+reset('wsl'); argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
+child_failure = { 'ssh', '', 'bad SSH configuration' }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 1); eq(#toasts, 1); assert(toasts[1]:find('bad SSH configuration', 1, true))
+
 -- The Windows route recognizes only its existing ssh foreground commands.
 reset('windows'); argv = { 'wsl.exe', 'ssh', 'dev' }
 event('dl_fetch', '123456abcdef/report.txt')
 eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('No SSH host', 1, true))
 
 -- Each tool checks before local work, and emits exactly the disconnect toast.
-argv = { 'wsl.exe', 'ssh', 'dev' }
+argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
 for _, perform in ipairs {
   paste, update,
   function() event('dl_fetch', '123456abcdef/report.txt') end,

@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '3578e126575a'
+local CONFIG_REVISION = 'b2fb25130b20'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -50,6 +50,51 @@ local function wsl_argv(args)
   table.insert(argv, '--exec')
   for _, arg in ipairs(args) do table.insert(argv, arg) end
   return argv
+end
+
+-- wsl.exe's own diagnostics can be UTF-16 even when Linux output is UTF-8.
+local function child_text(value)
+  value = value or ''
+  local bom = value:sub(1, 2)
+  local encoded = bom == '\255\254' or bom == '\254\255' or value:find('%z') ~= nil
+  if not encoded then return value, false end
+  local be = bom == '\254\255' or (bom ~= '\255\254' and value:byte(1) == 0)
+  local i = (bom == '\255\254' or bom == '\254\255') and 3 or 1
+  local function unit(at)
+    local a, b = value:byte(at, at + 1)
+    if not b then return nil end
+    return be and a * 256 + b or b * 256 + a
+  end
+  local function utf8(n)
+    if n < 128 then return string.char(n) end
+    if n < 2048 then return string.char(192 + math.floor(n / 64), 128 + n % 64) end
+    if n < 65536 then
+      return string.char(224 + math.floor(n / 4096), 128 + math.floor(n / 64) % 64, 128 + n % 64)
+    end
+    return string.char(240 + math.floor(n / 262144), 128 + math.floor(n / 4096) % 64,
+      128 + math.floor(n / 64) % 64, 128 + n % 64)
+  end
+  local result = {}
+  while i < #value do
+    local n = unit(i); i = i + 2
+    if n >= 0xd800 and n <= 0xdbff then
+      local low = unit(i)
+      if low and low >= 0xdc00 and low <= 0xdfff then
+        n = 0x10000 + (n - 0xd800) * 1024 + low - 0xdc00; i = i + 2
+      else n = 0xfffd end
+    elseif n >= 0xdc00 and n <= 0xdfff then n = 0xfffd end
+    if n ~= 0 then table.insert(result, utf8(n)) end
+  end
+  return table.concat(result), true
+end
+
+local function run_wsl(argv)
+  local ok, out, err = wezterm.run_child_process(argv)
+  local out_encoded, err_encoded
+  out, out_encoded = child_text(out)
+  err, err_encoded = child_text(err)
+  if not ok and err == '' then err = out end
+  return ok, out, err, out_encoded or err_encoded
 end
 
 local control_paths = {}
@@ -78,17 +123,22 @@ end
 
 local function host_ssh(host, opts, command)
   local argv = ssh_argv(host, opts, command)
-  return wezterm.run_child_process(SSH_ROUTE == 'wsl' and wsl_argv(argv) or argv)
+  if SSH_ROUTE == 'wsl' then return run_wsl(wsl_argv(argv)) end
+  return wezterm.run_child_process(argv)
 end
 
 local function host_ready(window, host)
   if SSH_ROUTE ~= 'wsl' then return true end
   if not control_paths[host] then
-    local config_ok, out = wezterm.run_child_process(wsl_argv { 'ssh', '-G', host })
+    local config_ok, out, err = run_wsl(wsl_argv { 'ssh', '-G', host })
+    if not config_ok then
+      window:toast_notification('SSH', host .. ': ' .. (err or ''):gsub('%s+$', ''), nil, 8000)
+      return false
+    end
     local path = config_ok and ('\n' .. (out or '')):match('\ncontrolpath ([^\r\n]+)')
     if path and path ~= 'none' then control_paths[host] = path end
   end
-  local ok, _, err = host_ssh(host, { '-O', 'check' })
+  local ok, _, err, wsl_error = host_ssh(host, { '-O', 'check' })
   local pid = ok and (err or ''):match('%(pid=(%d+)%)')
   wezterm.GLOBAL.ssh_masters = wezterm.GLOBAL.ssh_masters or {}
   local previous = wezterm.GLOBAL.ssh_masters[host]
@@ -99,12 +149,13 @@ local function host_ready(window, host)
   if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
   if ok then return true end
   control_paths[host] = nil
-  window:toast_notification('SSH', host .. ': not connected; reconnect the tab', nil, 5000)
+  window:toast_notification('SSH', wsl_error and (host .. ': ' .. err:gsub('%s+$', ''))
+    or (host .. ': not connected; reconnect the tab'), nil, 5000)
   return false
 end
 
 local function wsl_path(path)
-  local ok, out, err = wezterm.run_child_process(wsl_argv { 'wslpath', '-a', '-u', path })
+  local ok, out, err = run_wsl(wsl_argv { 'wslpath', '-a', '-u', path })
   out = (out or ''):gsub('[\r\n]+$', '')
   if not ok or out:sub(1, 1) ~= '/' or out:find('[\r\n%z]') then
     return nil, 'WSL path conversion failed: ' .. (err or ''):gsub('%s+$', '')
@@ -124,7 +175,8 @@ local function host_scp(src, dst)
   end
   local argv = transport_argv('scp', { '-q', '-o', 'BatchMode=yes' }, host)
   table.insert(argv, src); table.insert(argv, dst)
-  return wezterm.run_child_process(SSH_ROUTE == 'wsl' and wsl_argv(argv) or argv)
+  if SSH_ROUTE == 'wsl' then return run_wsl(wsl_argv(argv)) end
+  return wezterm.run_child_process(argv)
 end
 
 local function shell_quote(value) return "'" .. value:gsub("'", "'\\''") .. "'" end
@@ -231,6 +283,7 @@ local function ssh_host_of(pane)
   local context = {}
   if name == 'wsl.exe' or name == 'wsl' then
     if SSH_ROUTE ~= 'wsl' then return nil end
+    context.wsl = true
     while i <= #argv do
       local arg = argv[i]
       if arg == '-d' or arg == '--distribution' then
@@ -281,6 +334,25 @@ local function tool_host(window, pane)
     window:toast_notification('SSH',
       "For shared SSH tools, start the tab as ssh ALIAS; put connection options in WSL's SSH config.", nil, 8000)
     return nil, true
+  end
+  if host and context and context.wsl and context.distro ~= SSH_WSL_DISTRO then
+    local tab_distro, tool_distro = context.distro, SSH_WSL_DISTRO
+    if not tab_distro or not tool_distro then
+      -- Resolve the current default only when one side explicitly names a distro.
+      local ok, out, err = run_wsl { 'wsl.exe', '--exec', 'printenv', 'WSL_DISTRO_NAME' }
+      local default = (out or ''):gsub('%s+$', '')
+      if not ok or default == '' then
+        window:toast_notification('SSH', 'Could not resolve the default WSL distribution: '
+          .. (err or ''):gsub('%s+$', ''), nil, 8000)
+        return nil, true
+      end
+      tab_distro, tool_distro = tab_distro or default, tool_distro or default
+    end
+    if tab_distro:lower() ~= tool_distro:lower() then
+      window:toast_notification('SSH', 'WSL distribution mismatch: tab uses ' .. tab_distro
+        .. ', tools use ' .. tool_distro .. '; set SSH_WSL_DISTRO to match the tab.', nil, 8000)
+      return nil, true
+    end
   end
   return host or PASTE_FALLBACK_HOST, false
 end
