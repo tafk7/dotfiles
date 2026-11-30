@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '32a7a41d6db5'
+local CONFIG_REVISION = 'be66b1687ffe'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -976,9 +976,9 @@ local function close_with_last_tab(window)
     end
   end
   for _, host in ipairs(hosts) do
-    local kept = {}
+    local kept, changed = {}, false
     for id in pairs(holders[host] or {}) do
-      if live[id] then kept[id] = true end
+      if live[id] then kept[id] = true else changed = true end
     end
     if not next(kept) then
       for id, p in pairs(live) do
@@ -989,7 +989,7 @@ local function close_with_last_tab(window)
     if not forwarded_ports()[host] then
       holders[host] = nil -- closed, or gone with its connection, some other way
     elseif next(kept) then
-      holders[host] = kept
+      if changed then holders[host] = kept end
     else
       -- Forget the panes first: another window's update must not close again.
       holders[host] = nil

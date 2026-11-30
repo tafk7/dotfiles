@@ -33,7 +33,7 @@ mutations = [
     ),
     (
         "last-tab-live-pane",
-        source.replace("if live[id] then kept[id] = true end", "if false then kept[id] = true end", 1),
+        source.replace("if live[id] then kept[id] = true else", "if false then kept[id] = true else", 1),
         "closed forwards while their tab is open",
     ),
     (
