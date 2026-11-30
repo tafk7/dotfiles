@@ -387,6 +387,13 @@ Set up a password-login laptop:
    `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` is another option.
    Restart WSL after changing its networking settings.
 
+Start tabs as `wsl [-d Ubuntu] ssh dev`, using an alias whose connection
+options live in WSL's SSH config. Shared tools refuse SSH options with arguments
+(such as `-l`, `-p`, `-J`, `-F`, `-o`, and `-S`) and WSL's `--user`, because
+those can select a different connection or socket owner. The toast says
+“start the tab as ssh ALIAS”; a fallback host does not bypass that check.
+Flags such as `-tA` are supported.
+
 Ctrl+Alt+P, downloads, uploads, image paste, and config updates use the live
 master only. With no connection they give one toast,
 “dev: not connected; reconnect the tab”. After sleep or network loss, open

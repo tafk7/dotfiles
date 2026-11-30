@@ -26,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'c2cc0706e8fb'
+local CONFIG_REVISION = '3578e126575a'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -228,14 +228,20 @@ local function ssh_host_of(pane)
   end
   local name = (info.name or ''):lower():match('[^/\\]+$')
   local argv, i = info.argv, 2
+  local context = {}
   if name == 'wsl.exe' or name == 'wsl' then
     if SSH_ROUTE ~= 'wsl' then return nil end
     while i <= #argv do
       local arg = argv[i]
-      if arg == '-d' or arg == '--distribution' or arg == '-u' or arg == '--user' or arg == '--cd' then
+      if arg == '-d' or arg == '--distribution' then
+        context.distro = argv[i + 1]; i = i + 2
+      elseif arg:match('^%-%-distribution=') then
+        context.distro = arg:match('^%-%-distribution=(.*)'); i = i + 1
+      elseif arg == '-u' or arg == '--user' or arg:match('^%-%-user=') then
+        return nil, { refuse_options = true }
+      elseif arg == '--cd' then
         i = i + 2
-      elseif arg == '-e' or arg == '--exec' or arg == '--' or arg:match('^%-%-distribution=')
-          or arg:match('^%-%-user=') or arg:match('^%-%-cd=') then
+      elseif arg == '-e' or arg == '--exec' or arg == '--' or arg:match('^%-%-cd=') then
         i = i + 1
       else break end
     end
@@ -246,12 +252,13 @@ local function ssh_host_of(pane)
   while i <= #argv do
     local arg = argv[i]
     if arg == '--' then
-      return argv[i + 1]
+      return argv[i + 1], context
     elseif arg:sub(1, 1) == '-' then
       -- Flags may be bundled (-tA). A value-taking flag consumes the rest of
       -- the word, or the next argument when it ends the word (-p 22).
       for j = 2, #arg do
         if SSH_VALUE_OPTS:find(arg:sub(j, j), 1, true) then
+          if SSH_ROUTE == 'wsl' then return nil, { refuse_options = true } end
           if j == #arg then
             i = i + 1
           end
@@ -259,11 +266,23 @@ local function ssh_host_of(pane)
         end
       end
     else
-      return arg
+      return arg, context
     end
     i = i + 1
   end
   return nil
+end
+
+-- Shared tools resolve the alias in the selected WSL user's SSH config.
+-- Refuse command-line options instead of silently targeting a different master.
+local function tool_host(window, pane)
+  local host, context = ssh_host_of(pane)
+  if context and context.refuse_options then
+    window:toast_notification('SSH',
+      "For shared SSH tools, start the tab as ssh ALIAS; put connection options in WSL's SSH config.", nil, 8000)
+    return nil, true
+  end
+  return host or PASTE_FALLBACK_HOST, false
 end
 
 local function paste_clipboard_image(window, pane)
@@ -271,7 +290,8 @@ local function paste_clipboard_image(window, pane)
     window:toast_notification('Image paste', msg, nil, 5000)
   end
 
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return fail('No SSH host for this tab (set PASTE_FALLBACK_HOST).')
   end
@@ -362,7 +382,8 @@ local function download_staged(window, pane, value)
   if not staged then
     return
   end
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return window:toast_notification('dl', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 5000)
   end
@@ -476,7 +497,8 @@ local function offer_config(window, pane, value)
   if not staged or name ~= 'wezterm.lua' then
     return
   end
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
   end
@@ -487,7 +509,8 @@ end
 -- Command palette: the palette is the confirmation, so no question.
 -- `dl --wezterm-config` on the host stages the file and prints its name.
 local function update_config_from_host(window, pane)
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
   end
@@ -600,7 +623,8 @@ local function upload_requested(window, pane, value)
   local function say(msg)
     window:toast_notification('up', msg, nil, 8000)
   end
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return say('No SSH host for this tab (set PASTE_FALLBACK_HOST); up times out.')
   end
@@ -698,7 +722,8 @@ local function forward_shell_tools(window, pane)
     window:toast_notification('Forward ports', msg, nil, 5000)
   end
 
-  local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+  local host, refused = tool_host(window, pane)
+  if refused then return end
   if not host then
     return fail('No SSH host for this tab (set PASTE_FALLBACK_HOST).')
   end
@@ -826,7 +851,8 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
   local known = false
   local candidates = forwarded_ports()
   if SSH_ROUTE == 'wsl' and port then
-    local host = ssh_host_of(pane) or PASTE_FALLBACK_HOST
+    local host, refused = tool_host(window, pane)
+    if refused then return end
     if host and not host_ready(window, host) then return end
     candidates = host and { forwarded_ports()[host] or {} } or {}
   end

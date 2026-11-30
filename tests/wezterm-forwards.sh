@@ -12,13 +12,18 @@ driver="$(mktemp)"
 trap 'rm -f "$driver"' EXIT
 cat > "$driver" <<'EOF'
 local config_path = arg[1]
-local calls, opened, toasts, background
+local calls, opened, toasts, background, pane_argv
 local handlers, GLOBAL = {}, {}   -- GLOBAL outlives config reloads, as in WezTerm
 local master_ok, master_pid, add_fail_port, hold_ready = true, '73', nil, true
 local function has_value(list, value) for _, v in ipairs(list) do if v == value then return true end end return false end
 
 local function reset(forwards_out, forwards_ok, port_ok, route, distro)
   calls, opened, toasts, background = {}, {}, {}, nil
+  pane_argv = { 'ssh.exe', '-p', '22', 'devbox' }
+  if route == 'wsl' then
+    pane_argv = distro and { 'wsl.exe', '-d', distro, '--exec', 'ssh', 'devbox' }
+      or { 'wsl.exe', 'ssh', 'devbox' }
+  end
   package.loaded.wezterm = {
     GLOBAL = GLOBAL,
     config_builder = function() return {} end,
@@ -62,7 +67,7 @@ local function has(list, value) for _, v in ipairs(list) do if v == value then r
 
 local window = { toast_notification = function(_, title, msg) table.insert(toasts, msg) end }
 local pane = { get_foreground_process_info = function()
-  return { name = 'ssh.exe', argv = { 'ssh.exe', '-p', '22', 'devbox' } }
+  return { name = pane_argv[1], argv = pane_argv }
 end }
 local function press(config)
   for _, k in ipairs(config.keys) do
@@ -176,6 +181,15 @@ end
 if calls[#calls][1] ~= 'powershell.exe' then fail('no Windows localhost readiness check') end
 viz_open('21001 /')
 if opened[1] ~= 'http://127.0.0.1:21001/' then fail('WSL forward not recorded') end
+
+-- Rejected connection identity cannot toggle or open a page on another master.
+for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
+  calls, toasts = {}, {}
+  pane_argv = { 'wsl.exe', 'ssh', '-p22', 'devbox' }; perform()
+  if #calls ~= 0 or #toasts ~= 1 or not toasts[1]:find('start the tab as ssh ALIAS', 1, true) then
+    fail('connection options were silently discarded')
+  end
+end
 
 -- Reloaded config retains the exact specifications needed to cancel.
 press(reset('closed\n', true, true, 'wsl', 'Ubuntu'))

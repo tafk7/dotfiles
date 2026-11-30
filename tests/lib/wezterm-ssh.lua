@@ -14,7 +14,7 @@ local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path
-local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', '-p', '22', 'dev' }
+local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
   perform_action = function(_, action) table.insert(actions, action) end,
@@ -131,11 +131,11 @@ end
 -- WSL foreground parsing: options around ssh, value-taking and bundled ssh flags.
 for _, args in ipairs {
   { 'wsl.exe', 'ssh', 'dev' },
-  { 'wsl.exe', '-d', 'Ubuntu', 'ssh', '-p22', 'dev' },
-  { 'wsl.exe', '--distribution', 'Ubuntu', '-e', 'ssh', '-tA', '-l', 'you', 'dev' },
-  { 'wsl.exe', '-d', 'Ubuntu', '--exec', '/usr/bin/ssh', '-o', 'LogLevel=ERROR', 'dev' },
+  { 'wsl.exe', '-d', 'Ubuntu', 'ssh', '-tA', 'dev' },
+  { 'wsl.exe', '--distribution', 'Ubuntu', '-e', 'ssh', '-tA', 'dev' },
+  { 'wsl.exe', '-d', 'Ubuntu', '--exec', '/usr/bin/ssh', '-t', 'dev' },
   { 'wsl.exe', '--', 'ssh', '--', 'dev' },
-  { 'wsl.exe', '--distribution=Ubuntu', '--user', 'you', '--cd', '~', 'ssh', 'dev' },
+  { 'wsl.exe', '--distribution=Ubuntu', '--cd', '~', 'ssh', 'dev' },
 } do
   reset('wsl'); argv = args
   event('dl_fetch', '123456abcdef/report.txt')
@@ -145,6 +145,29 @@ for _, args in ipairs { { 'wsl.exe', 'bash' }, { 'wsl.exe', '--status' }, { 'wsl
   reset('wsl'); argv = args
   event('dl_fetch', '123456abcdef/report.txt')
   eq(#calls, 0); assert(toasts[1]:find('No SSH host', 1, true))
+end
+
+-- Connection options belong in an alias, so tools cannot guess another socket.
+for _, args in ipairs {
+  { 'wsl.exe', 'ssh', '-p22', 'dev' },
+  { 'wsl.exe', 'ssh', '-tl', 'you', 'dev' },
+  { 'wsl.exe', 'ssh', '-Jjump', 'dev' },
+  { 'wsl.exe', 'ssh', '-F', 'other.conf', 'dev' },
+  { 'wsl.exe', 'ssh', '-oControlPath=/tmp/other', 'dev' },
+  { 'wsl.exe', 'ssh', '-S', '/tmp/other', 'dev' },
+  { 'wsl.exe', '--user', 'another', 'ssh', 'dev' },
+  { 'wsl.exe', '--user=another', '--exec', 'ssh', 'dev' },
+} do
+  for _, perform in ipairs {
+    paste, update,
+    function() event('dl_fetch', '123456abcdef/report.txt') end,
+    function() event('dl_config', '123456abcdef/wezterm.lua') end,
+    function() event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/') end,
+  } do
+    reset('wsl', { PASTE_FALLBACK_HOST = 'myhost' }); argv = args; perform()
+    eq(#calls, 0); eq(#actions, 0); eq(#toasts, 1)
+    assert(toasts[1]:find('start the tab as ssh ALIAS', 1, true))
+  end
 end
 
 -- The Windows route recognizes only its existing ssh foreground commands.
