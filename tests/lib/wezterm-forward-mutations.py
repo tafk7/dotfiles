@@ -31,6 +31,26 @@ mutations = [
         source.replace("'cmd.exe', '/d', '/s', '/c',", "'cmd.exe', '/s', '/c',", 1),
         "Windows background argv changed",
     ),
+    (
+        "last-tab-live-pane",
+        source.replace("if live[id] then kept[id] = true end", "if false then kept[id] = true end", 1),
+        "closed forwards while their tab is open",
+    ),
+    (
+        "last-tab-second-tab",
+        source.replace("if ok and on == host then kept[id] = true end", "if false then kept[id] = true end", 1),
+        "closed forwards while a second tab is on the host",
+    ),
+    (
+        "client-watch-helpers",
+        source.replace("      /ControlMaster=no/ { ok = 0 }\n", "", 1),
+        "helper, hold or master ssh counted as an interactive client",
+    ),
+    (
+        "client-watch-clients",
+        source.replace('[ "$comm" = ssh ] || continue', '[ "$comm" = none ] || continue', 1),
+        "supervisor ended the hold while a tab is on the host",
+    ),
 ]
 for name, changed, expected in mutations:
     assert changed != source, name + ": mutation did not change the source"

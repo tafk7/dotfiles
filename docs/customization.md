@@ -406,12 +406,26 @@ the tab's SSH connection again to log in. A stopped forwarded tool produces
 no output in the tab. `forwards close` on the host also ends the shared hold;
 its client supervisor cancels those forwards without ending the tab.
 
-Closing the last tab starts the five-minute idle timer only when no other
-SSH clients remain. Open forwards keep a hold client on the master, so the
-login stays active without a time limit after the last tab closes. Close
-the forwards first (`forwards close` on the host or Ctrl+Alt+P) to let the
-master expire. WSL2 may stop an idle distribution sooner, ending the master
-before five minutes; brief tab reopening may therefore ask for a password.
+Open forwards close with the host's last tab, as Ctrl+Alt+P's close does,
+with at most one toast. While forwards are open, WezTerm checks about once a
+second whether a tab that was on that host is still open. A tab you switch
+away from, a tab whose ssh you are reconnecting, and a second tab on the
+host keep them; other hosts' forwards are untouched. WezTerm has no event
+for a closed tab and runs nothing once it exits, so in this route the hold's
+supervisor in WSL also ends the hold, and cancels its forwards, once no
+interactive `ssh` to the host has run in WSL for a minute. Closing WezTerm
+itself therefore closes them within about a minute, and so does leaving a
+tab at PowerShell for that long.
+
+Closing the last tab then starts the five-minute idle timer, as it does
+without forwards, once no other SSH clients remain. WSL2 may stop an idle
+distribution sooner, ending the master before five minutes; brief tab
+reopening may therefore ask for a password.
+
+In the Windows route, the forwards close with the last tab only while
+WezTerm runs: its tunnel is a separate connection that outlives WezTerm.
+After closing WezTerm itself, close them with `forwards close` on the host
+or Ctrl+Alt+P in a new tab on that host.
 
 To return to Windows SSH, set `SSH_ROUTE = 'windows'`. The previous config
 copy from an update remains beside it as `.wezterm.lua.bak`.
