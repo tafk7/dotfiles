@@ -262,7 +262,7 @@ From WezTerm on Windows, press **Ctrl+Alt+P** in the host's tab (also in the
 command palette). It asks the host which ports its shell tools want
 (`forwards`; viz today) and opens one background tunnel with all of them;
 press it again to close the tunnel. Closing the last tab on that host closes
-it as well, while WezTerm runs (see
+it a minute later, while WezTerm runs (see
 [docs/customization.md](docs/customization.md#wezterm-ssh-through-wsl)).
 The `⇅` at the left of tmux's status bar
 is lit while a tunnel carries the ports and dim otherwise; `forwards status`

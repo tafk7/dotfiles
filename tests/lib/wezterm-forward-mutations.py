@@ -38,8 +38,44 @@ mutations = [
     ),
     (
         "last-tab-second-tab",
-        source.replace("if ok and on == host then kept[id] = true end", "if false then kept[id] = true end", 1),
+        source.replace("if ok and on and bare_host(on) == bare_host(host) then kept[id] = true end",
+                       "if false then kept[id] = true end", 1),
         "closed forwards while a second tab is on the host",
+    ),
+    (
+        "last-tab-grace",
+        source.replace("local RECONNECT_GRACE = 60\n", "local RECONNECT_GRACE = 0\n", 1),
+        "second tab reconnecting as the opener closed lost the forwards",
+    ),
+    (
+        "last-tab-passive-host",
+        source.replace("pcall(ssh_host_of, p, true)", "pcall(ssh_host_of, p)", 1),
+        "missed a remaining tab",
+    ),
+    (
+        "last-tab-global-copy",
+        source.replace("if changed then forward_panes()[host] = kept end", "if changed then holders[host] = kept end", 1),
+        "rewriting the closed host away lost hostz's adopted tab",
+    ),
+    (
+        "last-tab-busy",
+        source.replace("  if forwards_busy(host) then\n    return fail(", "  if false then\n    return fail(", 1),
+        "opened forwards while their close was pending",
+    ),
+    (
+        "last-tab-idle",
+        source.replace("if holders[host] ~= nil and ports[host] ~= nil then", "if true then", 1),
+        "idle after the close",
+    ),
+    (
+        "client-watch-user",
+        source.replace("host=' .. shell_quote(bare_host(host))", "host=' .. shell_quote(host)", 1),
+        "opened from user@host, the watch closed under that tab",
+    ),
+    (
+        "client-watch-subsystem",
+        source.replace('          if (c == "s") ok = 0\n', "", 1),
+        "helper, hold or master ssh counted as an interactive client",
     ),
     (
         "client-watch-helpers",
