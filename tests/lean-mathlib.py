@@ -31,7 +31,7 @@ with open(os.environ['CALLS'],'a') as f: f.write('git '+repr(a)+'\\n')
 if a[0]=='ls-remote':
     if 'missing' in a[-1]: sys.exit(0)
     print(os.environ['OTHER']+'\\trefs/tags/release')
-    print(os.environ['COMMIT']+'\\trefs/tags/release^{}')
+    print(os.environ.get('TAG_COMMIT',os.environ['COMMIT'])+'\\trefs/tags/release^{}')
 elif a[0] in ('init','clone'): Path(a[-1]).mkdir(exist_ok=True)
 elif a[0]=='remote': Path('.origin').write_text(a[-1])
 elif a[0]=='fetch': Path('.commit').write_text(a[-1])
@@ -62,10 +62,14 @@ else: sys.exit(2)
             path.chmod(0o755)
         self.tree = self.home / ".local/share/lean/mathlib" / COMMIT
 
-    def call(self, *args, ok=True, **env):
+    def call_result(self, *args, ok=True, **env):
         result = subprocess.run([str(ROOT / "bin/lean-mathlib"), *args], env={**self.env, **env},
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result
+
+    def call(self, *args, ok=True, **env):
+        result = self.call_result(*args, ok=ok, **env)
         return result.stdout.strip()
 
     def tearDown(self):
@@ -155,6 +159,18 @@ else: sys.exit(2)
         self.call('remove', str(outside), ok=False)
         self.call('remove', '../outside', ok=False)
         self.assertEqual((outside / 'keep').read_text(), 'keep')
+
+    def test_remove_reports_moved_or_absent_tag(self):
+        self.call('install', 'release')
+        moved = self.call_result('remove', 'release', TAG_COMMIT=OTHER, ok=False)
+        self.assertEqual(moved.stdout.strip(), OTHER)
+        self.assertIn(f'Mathlib {OTHER} is not installed', moved.stderr)
+        self.assertTrue(self.tree.exists())
+        self.assertEqual(self.call('remove', 'release'), COMMIT)
+        absent = self.call_result('remove', 'release', ok=False)
+        self.assertEqual(absent.stdout.strip(), COMMIT)
+        self.assertIn(f'Mathlib {COMMIT} is not installed', absent.stderr)
+        self.call('remove', COMMIT)
 
     def stale_build(self, commit):
         self.tree.parent.mkdir(parents=True, exist_ok=True)

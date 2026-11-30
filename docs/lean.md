@@ -55,9 +55,12 @@ a `.build-<commit>-*` temporary directory, even read-only. The next `install` or
 under the same lock, including when reusing a completed build.
 
 `remove` takes the same per-commit lock, restores owner write permission and
-removes that build and its temporary leftovers. It succeeds if the build is
-already absent, and refuses paths or symlinks outside the build root. Stop projects using a build before
-removing it; the install/remove lock does not track active project consumers.
+removes that build and its temporary leftovers. Removing an absent full commit
+succeeds. Removing a tag prints the resolved commit and fails with a diagnostic
+if that build is absent: a moved tag can leave the earlier build installed.
+Use `list` and remove its full commit to reclaim that build. Paths or symlinks
+outside the build root are refused. Stop projects using a build before removing
+it; the install/remove lock does not track active project consumers.
 Other revisions, Lean toolchains and downloaded cache files are retained.
 
 Read-only permissions prevent accidental edits by concurrent project sessions;

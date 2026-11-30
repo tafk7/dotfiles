@@ -22,7 +22,7 @@ def git(*args, cwd=None):
 
 def resolve(revision):
     if COMMIT.fullmatch(revision):
-        return revision
+        return revision, False
     # Only a tag or a hexadecimal commit abbreviation; never a Git option,
     # revision expression or ref glob supplied to ls-remote/fetch.
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", revision) or ".." in revision:
@@ -31,13 +31,14 @@ def resolve(revision):
         "ls-remote", "--tags", REPOSITORY, f"refs/tags/{revision}", f"refs/tags/{revision}^{{}}"
     ).splitlines())
     commit = refs.get(f"refs/tags/{revision}^{{}}", refs.get(f"refs/tags/{revision}"))
+    is_tag = commit is not None
     if commit is None and re.fullmatch(r"[0-9a-f]{7,39}", revision):
         with tempfile.TemporaryDirectory(prefix="lean-mathlib-resolve-") as directory:
             git("clone", "--quiet", "--filter=blob:none", "--no-checkout", REPOSITORY, directory)
             commit = git("rev-parse", "--verify", f"{revision}^{{commit}}", cwd=directory)
     if not commit or not COMMIT.fullmatch(commit):
         raise ValueError(f"cannot resolve Mathlib revision: {revision}")
-    return commit
+    return commit, is_tag
 
 
 def complete(tree, commit):
@@ -124,7 +125,7 @@ def install(root, commit):
 
 def uninstall(root, commit):
     if not root.exists():
-        return
+        return False
     locks = root / ".locks"
     locks.mkdir(exist_ok=True)
     with (locks / commit).open("a") as lock:
@@ -135,6 +136,8 @@ def uninstall(root, commit):
         cleanup_staged(root, commit)
         if target.exists():
             remove(target)
+            return True
+        return False
 
 
 def main():
@@ -152,10 +155,13 @@ def main():
                     if COMMIT.fullmatch(tree.name) and complete(tree, tree.name):
                         print(tree.name)
         else:
-            commit = resolve(args.revision)
+            commit, is_tag = resolve(args.revision)
             tree = root / commit
             if args.command == "remove":
-                uninstall(root, commit)
+                if is_tag:
+                    print(commit, flush=True)
+                if not uninstall(root, commit) and is_tag:
+                    raise ValueError(f"Mathlib {commit} is not installed; use lean-mathlib list to find installed commits")
                 return 0
             if args.command == "install":
                 tree = install(root, commit)
