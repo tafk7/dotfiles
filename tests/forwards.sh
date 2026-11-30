@@ -6,7 +6,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$TEST_ROOT"' EXIT
+trap 'kill $(jobs -p) ${hold_child_pid:-} 2>/dev/null || true; rm -rf "$TEST_ROOT"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/run"
@@ -66,7 +66,7 @@ wait_for closed
 ln -s "$(command -v bash)" "$TEST_ROOT/bin/sshd"
 fake_sshd() {   # fake_sshd TITLE: a process named sshd running a hold
     # Like sshd, it outlives the command it ran.
-    printf '"%s" hold viz | cat >/dev/null\nsleep 30\n' "$forwards" > "$TEST_ROOT/session"
+    printf 'FORWARDS_HEARTBEAT=%s "%s" hold %s viz | cat >/dev/null\nsleep 30\n' "${3:-0.1}" "$forwards" "${2:-}" > "$TEST_ROOT/session"
     ( exec -a "$1" "$TEST_ROOT/bin/sshd" < "$TEST_ROOT/session" ) &
     sshd_pid=$!
     wait_for 'open: viz'
@@ -82,6 +82,30 @@ wait_for closed
 sleep 0.3
 kill -0 "$sshd_pid" 2>/dev/null || fail "close ended an interactive session's sshd"
 kill "$sshd_pid" 2>/dev/null || true
+
+# A mux connection may be titled @notty even while another channel has a
+# terminal. Its shared hold must leave that sshd (and the other tab) alive.
+fake_sshd 'sshd: tester@notty' --shared
+"$forwards" close
+wait_for closed
+sleep 0.3
+kill -0 "$sshd_pid" 2>/dev/null || fail 'shared close ended the tab connection'
+kill "$sshd_pid" 2>/dev/null || true
+fake_sshd 'sshd: tester@notty' --shared
+hold_file=("$TEST_ROOT/run/forwards"/hold.*)
+kill -TERM "${hold_file[0]##*.}"
+wait_for closed
+kill -0 "$sshd_pid" 2>/dev/null || fail 'terminating a shared hold ended the tab connection'
+kill "$sshd_pid" 2>/dev/null || true
+fake_sshd 'sshd: tester@notty' --shared 30
+hold_file=("$TEST_ROOT/run/forwards"/hold.*)
+hold_child_pid="$(pgrep -P "${hold_file[0]##*.}" sleep || true)"
+kill -KILL "${hold_file[0]##*.}"
+wait_for closed
+kill -0 "$sshd_pid" 2>/dev/null || fail 'killing a shared hold ended the tab connection'
+kill "$sshd_pid" 2>/dev/null || true
+kill ${hold_child_pid:-} 2>/dev/null || true
+unset hold_child_pid
 
 # A hold killed outright leaves a file with a free lock: stale, not open.
 ( "$forwards" hold viz | cat >/dev/null ) &

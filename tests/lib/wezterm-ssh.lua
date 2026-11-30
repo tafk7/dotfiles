@@ -1,0 +1,323 @@
+local function main()
+local source_file = assert(io.open(arg[1], 'rb'))
+local source = source_file:read('*a')
+source_file:close()
+local original_getenv = os.getenv
+local wslenv = 'KEEP/p'
+os.getenv = function(name)
+  if name == 'TEMP' then return 'C:\\Temp' end
+  if name == 'USERPROFILE' then return 'C:\\Users\\you' end
+  if name == 'WSLENV' then return wslenv end
+  return original_getenv(name)
+end
+local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
+local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
+local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
+local resolved_path, master_path, configured_distro, default_distro, child_failure
+local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
+local window = {
+  toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
+  perform_action = function(_, action) table.insert(actions, action) end,
+}
+local pane = {
+  get_foreground_process_info = function() return { name = argv[1], argv = argv } end,
+  paste = function(_, path) pasted = path end,
+}
+local function executable(a)
+  if a[1] ~= 'wsl.exe' then return a[1] end
+  for i, value in ipairs(a) do if value == '--exec' then return a[i + 1] end end
+end
+local function reset(selected, overrides, distro)
+  route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
+  die_on_operation, child_failure = nil, nil
+  configured_distro, default_distro = distro, 'Ubuntu'
+  if distro == nil then configured_distro = 'Ubuntu' end
+  resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
+  local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'wb')); f:write(source); f:close()
+  package.loaded.wezterm = {
+    GLOBAL = {}, config_file = 'C:\\Temp\\.wezterm.lua',
+    config_builder = function() return {} end,
+    action = setmetatable({}, { __index = function(_, name)
+      return setmetatable({ name = name }, { __call = function(_, a) return { name = name, arg = a } end })
+    end }),
+    action_callback = function(fn) return { callback = fn } end,
+    on = function(event, fn) handlers[event] = fn end,
+    run_child_process = function(a)
+      table.insert(calls, a)
+      local tool = executable(a)
+      if child_failure and (child_failure[1] == tool or child_failure[1] == 'check' and has(a, 'check')) then
+        return false, child_failure[2], child_failure[3]
+      end
+      if tool == 'printenv' then return true, default_distro .. '\n', '' end
+      if tool == 'wslpath' then
+        if bad_path then return false, '', 'path failure' end
+        return true, (a[#a]:gsub('^(%a):', function(d) return '/drives/' .. d:lower() end):gsub('\\', '/')) .. '\r\n', ''
+      elseif tool == 'ssh' then
+        if has(a, '-G') then return true, 'controlpath ' .. resolved_path .. '\n', '' end
+        if has(a, 'check') then
+          local live = not dead and has(a, 'ControlPath=' .. master_path)
+          return live, '', live and 'Master running (pid=73)' or 'no master'
+        end
+        if die_on_operation == 'ssh' then dead = true; return false, '', 'master died' end
+        if a[#a] == 'bash -lc "dl --wezterm-config"' then return true, 'login banner\n123456abcdef/wezterm.lua\n', '' end
+        return true, '/home/you/.cache/wezterm-paste\n', ''
+      elseif tool == 'scp' then
+        if die_on_operation == 'scp' then dead = true; return false, '', 'master died' end
+        if a[#a - 1]:find('wezterm.lua', 1, true) then
+          local f = assert(io.open('C:\\Temp\\.wezterm.lua.new', 'wb'))
+          f:write(source:gsub("local CONFIG_REVISION = '%x+'", "local CONFIG_REVISION = 'abcdefabcdef'")); f:close()
+        end
+        return true, '', ''
+      elseif tool == 'powershell.exe' then return true, 'report.txt\r\n', '' end
+      error('unexpected tool: ' .. table.concat(a, ' '))
+    end,
+    background_child_process = function() error('unexpected background process') end,
+  }
+  local customized = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = '" .. route .. "'")
+  if configured_distro then
+    customized = customized:gsub('local SSH_WSL_DISTRO = nil', function()
+      return 'local SSH_WSL_DISTRO = ' .. string.format('%q', configured_distro)
+    end)
+  end
+  for name, value in pairs(overrides or {}) do
+    customized = customized:gsub('local ' .. name .. ' = nil', function()
+      return 'local ' .. name .. ' = ' .. string.format('%q', value)
+    end, 1)
+  end
+  config = assert(loadstring(customized))()
+end
+local function event(name, value) return handlers['user-var-changed'](window, pane, name, value) end
+local function paste()
+  for _, k in ipairs(config.keys) do if k.key == 'phys:V' then return k.action.callback(window, pane) end end
+  error('no paste binding')
+end
+local function update() handlers['augment-command-palette']()[2].action.callback(window, pane) end
+local function transport_calls()
+  local result = {}
+  for _, a in ipairs(calls) do
+    local tool = executable(a)
+    if tool == 'ssh' or tool == 'scp' then
+      table.insert(result, a)
+      if route == 'wsl' then
+        eq(a[1], 'wsl.exe')
+        if configured_distro then eq(a[2], '-d'); eq(a[3], configured_distro); eq(a[4], '--exec')
+        else eq(a[2], '--exec') end
+        if not has(a, '-G') then
+          assert(has(a, 'ControlMaster=no') and has(a, 'BatchMode=yes') and has(a, 'ProxyCommand=false'))
+          assert(has(a, 'ControlPath=/home/you/.ssh/cm-tab'), 'did not pin the tab socket')
+        end
+      else
+        assert(not has(a, 'ControlMaster=no') and not has(a, 'ProxyCommand=false'))
+      end
+    end
+  end
+  return result
+end
+
+for _, r in ipairs { 'windows', 'wsl' } do
+  argv = { 'ssh.exe', 'dev' }
+  reset(r)
+  event('dl_fetch', '123456abcdef/report.txt')
+  local t = transport_calls()
+  local a = t[#t]
+  eq(a[#a - 1], 'dev:.cache/dl/123456abcdef/report.txt')
+  eq(a[#a], r == 'wsl' and '/drives/c/Users/you/Downloads/report.txt' or 'C:\\Users\\you\\Downloads\\report.txt')
+  if r == 'windows' then eq(table.concat(a, '|'), 'scp|-q|-o|BatchMode=yes|dev:.cache/dl/123456abcdef/report.txt|C:\\Users\\you\\Downloads\\report.txt') end
+  reset(r); paste(); t = transport_calls(); a = t[#t]
+  assert(a[#a - 1]:match(r == 'wsl' and '^/drives/c/Temp/clip%-' or '^C:\\Temp\\clip%-'))
+  assert(pasted:match('^/home/you/%.cache/wezterm%-paste/clip%-'))
+  reset(r); update(); t = transport_calls(); a = t[#t]
+  eq(a[#a], r == 'wsl' and '/drives/c/Temp/.wezterm.lua.new' or 'C:\\Temp\\.wezterm.lua.new')
+  assert(toasts[1]:find('Updated ', 1, true))
+  reset(r); event('dl_config', '123456abcdef/wezterm.lua')
+  eq(actions[1].name, 'InputSelector'); transport_calls()
+  local f = assert(io.open('C:\\Users\\you\\Downloads\\report.txt', 'wb')); f:write('report'); f:close()
+  reset(r); event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/report.txt')
+  eq(actions[1].name, 'InputSelector')
+  actions[1].arg.action.callback(window, pane, 'yes')
+  t = transport_calls(); a = t[#t]
+  eq(a[#a], 'dev:.cache/up/123456abcdef/.status')
+  assert(has(t[#t - 1], r == 'wsl' and '/drives/c/Users/you/Downloads/report.txt' or 'C:\\Users\\you\\Downloads\\report.txt'))
+  reset(r); event('up_request', '123456abcdef\n\ndev:/tmp/')
+  actions[1].arg.action.callback(window, pane, 'report.txt')
+  transport_calls(); assert(toasts[1]:find('Sent ', 1, true))
+  os.remove('C:\\Users\\you\\Downloads\\report.txt')
+end
+
+-- WSL foreground parsing: options around ssh, value-taking and bundled ssh flags.
+for _, args in ipairs {
+  { 'wsl.exe', 'ssh', 'dev' },
+  { 'wsl.exe', '-d', 'Ubuntu', 'ssh', '-tA', 'dev' },
+  { 'wsl.exe', '--distribution', 'Ubuntu', '-e', 'ssh', '-tA', 'dev' },
+  { 'wsl.exe', '-d', 'Ubuntu', '--exec', '/usr/bin/ssh', '-t', 'dev' },
+  { 'wsl.exe', '--', 'ssh', '--', 'dev' },
+  { 'wsl.exe', '--distribution=Ubuntu', '--cd', '~', 'ssh', 'dev' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA' },
+  { 'wsl.exe', 'ssh', 'dev', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', 'dev', '--', 'tmux', 'new', '-A', '-s', 'main' },
+  { 'wsl.exe', 'ssh', '--', 'dev', '-p2222' },
+  { 'wsl.exe', 'ssh', 'dev', '--', '-p2222' },
+  { 'wsl.exe', 'ssh', 'dev', '-', '-lroot' },
+} do
+  reset('wsl'); argv = args
+  event('dl_fetch', '123456abcdef/report.txt')
+  local a = transport_calls(); eq(a[#a][#a[#a] - 1], 'dev:.cache/dl/123456abcdef/report.txt')
+end
+for _, args in ipairs { { 'wsl.exe', 'bash' }, { 'wsl.exe', '--status' }, { 'wsl.exe', '-d', 'ssh' } } do
+  reset('wsl'); argv = args
+  event('dl_fetch', '123456abcdef/report.txt')
+  eq(#calls, 0); assert(toasts[1]:find('No SSH host', 1, true))
+end
+
+-- Connection options belong in an alias, so tools cannot guess another socket.
+for _, args in ipairs {
+  { 'wsl.exe', 'ssh', '-p22', 'dev' },
+  { 'wsl.exe', 'ssh', '-tl', 'you', 'dev' },
+  { 'wsl.exe', 'ssh', '-Jjump', 'dev' },
+  { 'wsl.exe', 'ssh', '-F', 'other.conf', 'dev' },
+  { 'wsl.exe', 'ssh', '-oControlPath=/tmp/other', 'dev' },
+  { 'wsl.exe', 'ssh', '-S', '/tmp/other', 'dev' },
+  { 'wsl.exe', 'ssh', 'dev', '-l', 'root' },
+  { 'wsl.exe', 'ssh', 'dev', '-p', '2222' },
+  { 'wsl.exe', 'ssh', 'dev', '-oUser=root' },
+  { 'wsl.exe', 'ssh', 'dev', '-tA', '-Jjump' },
+  { 'wsl.exe', '--user', 'another', 'ssh', 'dev' },
+  { 'wsl.exe', '--user=another', '--exec', 'ssh', 'dev' },
+} do
+  for _, perform in ipairs {
+    paste, update,
+    function() event('dl_fetch', '123456abcdef/report.txt') end,
+    function() event('dl_config', '123456abcdef/wezterm.lua') end,
+    function() event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/') end,
+  } do
+    reset('wsl', { PASTE_FALLBACK_HOST = 'myhost' }); argv = args; perform()
+    eq(#calls, 0); eq(#actions, 0); eq(#toasts, 1)
+    assert(toasts[1]:find('start the tab as ssh ALIAS', 1, true))
+  end
+end
+
+-- A tab in another distribution must never address this machine's master.
+for _, case in ipairs {
+  { 'Ubuntu', 'Another', 'Ubuntu', 0 },
+  { false, 'Another', 'Ubuntu', 1 },
+  { 'Another', false, 'Ubuntu', 1 },
+} do
+  reset('wsl', nil, case[1]); default_distro = case[3]
+  argv = case[2] and { 'wsl.exe', '--distribution=' .. case[2], 'ssh', 'dev' }
+    or { 'wsl.exe', 'ssh', 'dev' }
+  event('dl_fetch', '123456abcdef/report.txt')
+  eq(#calls, case[4]); eq(#toasts, 1)
+  assert(toasts[1]:find('WSL distribution mismatch', 1, true))
+  assert(toasts[1]:find('SSH_WSL_DISTRO', 1, true))
+end
+for _, case in ipairs {
+  { 'Ubuntu', 'ubuntu' }, { false, 'Ubuntu' }, { 'Ubuntu', false }, { false, false },
+} do
+  reset('wsl', nil, case[1])
+  argv = case[2] and { 'wsl.exe', '-d', case[2], '--exec', 'ssh', 'dev' }
+    or { 'wsl.exe', 'ssh', 'dev' }
+  event('dl_fetch', '123456abcdef/report.txt'); transport_calls()
+  assert(toasts[1]:find('Saved ', 1, true))
+end
+
+-- WSL itself reports launch errors as UTF-16, sometimes on stdout.
+local function utf16(units, be, bom)
+  local result = bom and (be and '\254\255' or '\255\254') or ''
+  for _, unit in ipairs(units) do
+    local lo, hi = unit % 256, math.floor(unit / 256)
+    result = result .. (be and string.char(hi, lo) or string.char(lo, hi))
+  end
+  return result
+end
+local units = { 87, 83, 76, 58, 32, 233, 32, 0xd83d, 0xde00, 13, 10 }
+for _, be in ipairs { false, true } do
+  for _, bom in ipairs { false, true } do
+    for _, failure in ipairs { 'ssh', 'check', 'printenv', 'wslpath' } do
+      reset('wsl')
+      argv = failure == 'printenv' and { 'wsl.exe', 'ssh', 'dev' }
+        or { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
+      child_failure = { failure, utf16(units, be, bom), '' }
+      event('dl_fetch', '123456abcdef/report.txt')
+      eq(#toasts, 1)
+      assert(toasts[1]:find('WSL: é 😀', 1, true), 'lost the decoded WSL error: ' .. toasts[1])
+      assert(not toasts[1]:find('%z'), 'NUL bytes reached the toast')
+    end
+  end
+end
+reset('wsl'); argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
+child_failure = { 'ssh', '', 'bad SSH configuration' }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 1); eq(#toasts, 1); assert(toasts[1]:find('bad SSH configuration', 1, true))
+
+-- The Windows route recognizes only its existing ssh foreground commands.
+reset('windows'); argv = { 'wsl.exe', 'ssh', 'dev' }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('No SSH host', 1, true))
+
+-- Each tool checks before local work, and emits exactly the disconnect toast.
+argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' }
+for _, perform in ipairs {
+  paste, update,
+  function() event('dl_fetch', '123456abcdef/report.txt') end,
+  function() event('dl_config', '123456abcdef/wezterm.lua') end,
+  function() event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/') end,
+} do
+  reset('wsl'); dead = true; perform()
+  eq(#calls, 2); assert(has(calls[1], '-G') and has(calls[2], 'check')); eq(#actions, 0); eq(#toasts, 1)
+  eq(toasts[1], 'dev: not connected; reconnect the tab')
+end
+reset('wsl'); bad_path = true; event('dl_fetch', '123456abcdef/report.txt')
+for _, a in ipairs(transport_calls()) do assert(not has(a, 'scp')) end
+assert(toasts[1]:find('path failure', 1, true))
+eq(config.set_environment_variables.WSLENV, 'KEEP/p:LC_TAFK_WEZTERM')
+eq(#config.launch_menu, 1)
+reset('wsl', { SSH_LAUNCH_HOST = 'myhost' })
+eq(config.launch_menu[2].label, 'SSH through WSL (myhost)')
+eq(table.concat(config.launch_menu[2].args, '|'), 'wsl.exe|-d|Ubuntu|--exec|ssh|myhost')
+for _, value in ipairs { '', 'KEEP/p:LC_TAFK_WEZTERM' } do
+  wslenv = value; reset('wsl')
+  eq(config.set_environment_variables.WSLENV, value == '' and 'LC_TAFK_WEZTERM' or value)
+end
+wslenv = 'KEEP/p'
+
+-- A changed SSH config can be picked up after the old cached socket fails.
+reset('wsl'); event('dl_fetch', '123456abcdef/report.txt')
+resolved_path, master_path = '/home/you/.ssh/cm-new', '/home/you/.ssh/cm-new'
+calls, toasts = {}, {}
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
+calls, toasts = {}, {}
+event('dl_fetch', '123456abcdef/report.txt')
+assert(has(calls[1], '-G'), 'failed master check did not invalidate the cached socket')
+assert(has(calls[2], 'ControlPath=' .. master_path))
+assert(toasts[1]:find('Saved ', 1, true))
+
+-- A master lost between check and action still produces only that one toast.
+for _, case in ipairs {
+  { 'ssh', paste }, { 'ssh', update },
+  { 'scp', function() event('dl_fetch', '123456abcdef/report.txt') end },
+  { 'scp', function() event('dl_config', '123456abcdef/wezterm.lua') end },
+} do
+  reset('wsl'); die_on_operation = case[1]; case[2]()
+  eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
+  transport_calls()
+end
+reset('wsl'); event('up_request', '123456abcdef\n\ndev:/tmp/')
+die_on_operation = 'scp'; actions[1].arg.action.callback(window, pane, 'report.txt')
+eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
+transport_calls()
+
+-- Updating the generic copy keeps this machine's chosen transport.
+reset('wsl', { SSH_LAUNCH_HOST = 'myhost', PASTE_FALLBACK_HOST = 'myhost', DL_DEST = 'D:\\Incoming % files', UP_SOURCE = 'E:\\Uploads' }); update()
+local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'rb'))
+local updated = f:read('*a'); f:close()
+local function setting(name)
+  return assert(loadstring('return ' .. assert(updated:match('local ' .. name .. ' = ([^\n]+)'))))()
+end
+eq(setting('SSH_ROUTE'), 'wsl'); eq(setting('SSH_WSL_DISTRO'), 'Ubuntu')
+eq(setting('SSH_LAUNCH_HOST'), 'myhost')
+eq(setting('PASTE_FALLBACK_HOST'), 'myhost'); eq(setting('DL_DEST'), 'D:\\Incoming % files'); eq(setting('UP_SOURCE'), 'E:\\Uploads')
+end
+local ok, err = xpcall(main, debug.traceback)
+if not ok then io.stderr:write('FAIL: ' .. err .. '\n'); os.exit(1) end

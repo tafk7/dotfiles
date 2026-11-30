@@ -39,7 +39,8 @@ source lib/runtime.sh
 source lib/config.sh
 for key in "${!CONFIG_MAP[@]}"; do
     IFS=: read -r _ _ owner <<< "${CONFIG_MAP[$key]}"
-    [[ -z "$owner" || -n "${TOOL_BINARY[$owner]:-}" ]] \
+    # Owners are registry tools or the WSL platform qualifier.
+    [[ -z "$owner" || "$owner" == wsl || -n "${TOOL_BINARY[$owner]:-}" ]] \
         || { echo "CONFIG_MAP[$key] has unknown owner: $owner" >&2; exit 1; }
 done
 

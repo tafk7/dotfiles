@@ -35,6 +35,7 @@ SBX_KITS_BUILDKITD_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/buildkitd-
 # An empty owner means the config is always linked. A named owner (a registry
 # tool, else a plain command such as zsh) links it only when that tool is
 # present, whoever installed it, so no config is left without its tool.
+# The wsl owner limits a configuration to that platform.
 declare -A CONFIG_MAP=(
     # Shell RC files (source: entry/)
     [bash.sh]="$HOME/.bashrc:symlink:"
@@ -52,6 +53,7 @@ declare -A CONFIG_MAP=(
     [config/bat]="${XDG_CONFIG_HOME:-$HOME/.config}/bat:symlink:bat"
     [config/fd]="${XDG_CONFIG_HOME:-$HOME/.config}/fd:symlink:fd"
     [ssh_config]="$HOME/.ssh/config:symlink:"
+    [ssh_config_wsl]="$HOME/.ssh/config.d/20-wsl.conf:symlink:wsl"
     [starship.toml]="${XDG_CONFIG_HOME:-$HOME/.config}/starship.toml:symlink:starship"
 
     # Special handling
@@ -72,6 +74,7 @@ config_source_path() {
 config_owner_present() {
     local owner="$1"
     [[ -z "$owner" ]] && return 0
+    [[ "$owner" != wsl ]] || { is_wsl; return; }
     if [[ -n "${TOOL_BINARY[$owner]:-}" ]]; then
         tool_is_present "$owner"
     else

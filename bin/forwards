@@ -6,6 +6,7 @@
 #        forwards status        open or closed (exit 0 or 1); resyncs tmux
 #        forwards close         end every tunnel's hold, which ends the tunnel
 #        forwards hold NAME...  the tunnel's remote command (WezTerm runs it)
+#        forwards hold --shared NAME...  a hold on a shared ssh connection
 #
 # Each listed line is tab-separated: NAME, client PORT (bound on 127.0.0.1),
 # the TARGET on this machine (a Unix socket path or HOST:PORT), and the tool's
@@ -83,6 +84,8 @@ connection_sshd() {
 }
 
 hold() {
+    local shared=false
+    if [[ "${1:-}" == --shared ]]; then shared=true; shift; fi
     (( $# )) || { echo 'forwards: hold needs the forwarded names' >&2; return 64; }
     # Global: the EXIT trap runs after this function has returned.
     local watch="$PPID" dir
@@ -90,7 +93,10 @@ hold() {
     HOLD_FILE="$dir/hold.$$" HOLD_NEW="$dir/.hold.$$"
     # Ending the hold ends its connection: ssh keeps a tunnel up while any
     # forwarded connection is open, and an open page reconnects every second.
-    HOLD_SSHD="$(connection_sshd)"
+    # A mux connection can be titled @notty even with interactive channels.
+    # Only a dedicated tunnel owns its sshd; a shared hold must never kill it.
+    HOLD_SSHD=''
+    if [[ "$shared" == false ]]; then HOLD_SSHD="$(connection_sshd)"; fi
     # Locked and written under a name live_holds doesn't list, then renamed:
     # a hold file it sees unlocked is stale, never one still starting.
     exec {HOLD_LOCK}>"$HOLD_NEW"
@@ -105,7 +111,9 @@ hold() {
     [[ -z "$HOLD_SSHD" ]] || watch="$HOLD_SSHD"
     while kill -0 "$watch" 2>/dev/null; do
         printf '\n' 2>/dev/null || exit 0
-        sleep "$HEARTBEAT" >/dev/null 2>&1 & wait $! || true
+        # A killed hold must release its lock immediately, even while its
+        # heartbeat sleep is still running.
+        ( exec {HOLD_LOCK}>&-; exec sleep "$HEARTBEAT" ) >/dev/null 2>&1 & wait $! || true
     done
 }
 

@@ -1,0 +1,48 @@
+"""Prove the forward regressions detect removal of each cleanup guard."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+repo, temporary = map(Path, sys.argv[1:])
+source = (repo / "configs/wezterm.lua").read_text()
+close = '      host_ssh(host, nil, \'bash -lc "forwards close"\')\n'
+assert source.count(close) == 2
+parts = source.split(close)
+mutations = [
+    (
+        "same-master",
+        source.replace("  if expected then\n", "  if false then\n", 1),
+        "replacement master supervisor canceled forwards",
+    ),
+    (
+        "hold-failure-close",
+        parts[0] + parts[1] + close + parts[2],
+        "failed hold left remote hold running",
+    ),
+    (
+        "localhost-failure-close",
+        parts[0] + close + parts[1] + parts[2],
+        "unreachable listener left remote hold running",
+    ),
+    (
+        "windows-background",
+        source.replace("'cmd.exe', '/d', '/s', '/c',", "'cmd.exe', '/s', '/c',", 1),
+        "Windows background argv changed",
+    ),
+]
+for name, changed, expected in mutations:
+    assert changed != source, name + ": mutation did not change the source"
+    config = temporary / (name + ".lua")
+    config.write_text(changed)
+    result = subprocess.run(
+        ["bash", str(repo / "tests/wezterm-forwards.sh")],
+        env={**os.environ, "WEZTERM_TEST_CONFIG": str(config), "WEZTERM_SKIP_MUTATIONS": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and expected in output, (name, result.returncode, output)
+    print(name + ": removed guard detected (" + expected + ")")

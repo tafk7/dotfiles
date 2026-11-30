@@ -1,0 +1,11 @@
+# WSL's shared interactive login. Installed only in WSL, after config.local
+# overrides and before the generic defaults. Keep sockets in Linux's filesystem.
+# Git hosts retain their separate, key-specific connections.
+Host * !github.com !ssh.dev.azure.com !gitlab.com
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 5m
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+    LogLevel ERROR
+    SendEnv LC_TAFK_WEZTERM
