@@ -24,7 +24,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '40b4956f2ddd'
+local CONFIG_REVISION = 'acad1ee198aa'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -225,6 +225,7 @@ local function ssh_host_of(pane)
   local name = (info.name or ''):lower():match('[^/\\]+$')
   local argv, i = info.argv, 2
   if name == 'wsl.exe' or name == 'wsl' then
+    if SSH_ROUTE ~= 'wsl' then return nil end
     while i <= #argv do
       local arg = argv[i]
       if arg == '-d' or arg == '--distribution' or arg == '-u' or arg == '--user' or arg == '--cd' then

@@ -142,6 +142,11 @@ for _, args in ipairs { { 'wsl.exe', 'bash' }, { 'wsl.exe', '--status' }, { 'wsl
   eq(#calls, 0); assert(toasts[1]:find('No SSH host', 1, true))
 end
 
+-- The Windows route recognizes only its existing ssh foreground commands.
+reset('windows'); argv = { 'wsl.exe', 'ssh', 'dev' }
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#calls, 0); eq(#toasts, 1); assert(toasts[1]:find('No SSH host', 1, true))
+
 -- Each tool checks before local work, and emits exactly the disconnect toast.
 argv = { 'wsl.exe', 'ssh', 'dev' }
 for _, perform in ipairs {
