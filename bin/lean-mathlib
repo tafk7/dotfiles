@@ -74,6 +74,12 @@ def remove(tree):
     shutil.rmtree(tree)
 
 
+def cleanup_staged(root, commit):
+    # Call only under this commit's lock: a live builder cannot own a match.
+    for tree in root.glob(f".build-{commit}-*"):
+        remove(tree)
+
+
 def install(root, commit):
     root.mkdir(parents=True, exist_ok=True)
     locks = root / ".locks"
@@ -82,12 +88,13 @@ def install(root, commit):
     # allow a third process to acquire a different lock for the same build.
     with (locks / commit).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        cleanup_staged(root, commit)
         target = root / commit
         if complete(target, commit):
             return target
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise ValueError(f"refusing to replace a non-directory build: {target}")
-        staged = Path(tempfile.mkdtemp(prefix=".build-", dir=root))
+        staged = Path(tempfile.mkdtemp(prefix=f".build-{commit}-", dir=root))
         try:
             git("init", "--quiet", str(staged))
             git("remote", "add", "origin", REPOSITORY, cwd=staged)
@@ -125,6 +132,7 @@ def uninstall(root, commit):
         target = root / commit
         if target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
             raise ValueError(f"refusing to remove a build outside its root: {target}")
+        cleanup_staged(root, commit)
         if target.exists():
             remove(target)
 

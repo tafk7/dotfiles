@@ -50,11 +50,13 @@ directory. Concurrent installs of the same commit wait on the same local file
 lock. Different revisions coexist. `list` prints complete commits, one per
 line; `path` prints only complete installed builds. Full commits work offline
 for lookup and reuse; tags need an upstream lookup. A killed process can leave
-an ignored `.build-*` temporary directory; it never becomes an installed build.
+a `.build-<commit>-*` temporary directory, even read-only. The next `install` or
+`remove` for that commit restores write permission and removes these leftovers
+under the same lock, including when reusing a completed build.
 
 `remove` takes the same per-commit lock, restores owner write permission and
-removes that build. It succeeds if the build is already absent, and refuses
-paths or symlinks outside the build root. Stop projects using a build before
+removes that build and its temporary leftovers. It succeeds if the build is
+already absent, and refuses paths or symlinks outside the build root. Stop projects using a build before
 removing it; the install/remove lock does not track active project consumers.
 Other revisions, Lean toolchains and downloaded cache files are retained.
 

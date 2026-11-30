@@ -49,6 +49,7 @@ with open(os.environ['CALLS'],'a') as f: f.write('lake '+repr(a)+'\\n')
 if os.environ.get('FAIL')==' '.join(a): sys.exit(1)
 if a==['exe','cache','get']:
     assert Path('.origin').read_text()=='https://github.com/leanprover-community/mathlib4.git'
+    assert Path.cwd().name.startswith('.build-'+Path('.commit').read_text()+'-')
     time.sleep(float(os.environ.get('DELAY','0')))
     p=Path('.lake/build/lib/lean/Mathlib.olean'); p.parent.mkdir(parents=True); p.write_text('cached')
 elif a==['build','Mathlib']: assert Path('.lake/build/lib/lean/Mathlib.olean').is_file()
@@ -154,6 +155,46 @@ else: sys.exit(2)
         self.call('remove', str(outside), ok=False)
         self.call('remove', '../outside', ok=False)
         self.assertEqual((outside / 'keep').read_text(), 'keep')
+
+    def stale_build(self, commit):
+        self.tree.parent.mkdir(parents=True, exist_ok=True)
+        tree = Path(tempfile.mkdtemp(prefix=f'.build-{commit}-', dir=self.tree.parent))
+        (tree / 'partial').write_text('interrupted before publication')
+        (tree / 'partial').chmod(0o400)
+        tree.chmod(0o500)
+        return tree
+
+    def test_stale_read_only_builds_recovered(self):
+        other = self.stale_build(OTHER)
+        for command, installed in (('install', False), ('install', True),
+                                   ('remove', True), ('remove', False)):
+            with self.subTest(command=command, installed=installed):
+                self.assertEqual(self.tree.exists(), installed)
+                stale = self.stale_build(COMMIT)
+                self.call(command, COMMIT)
+                self.assertFalse(stale.exists())
+                self.assertEqual(self.tree.exists(), command == 'install')
+                self.assertEqual(list(self.tree.parent.glob(f'.build-{COMMIT}-*')), [])
+                self.assertEqual((other / 'partial').read_text(), 'interrupted before publication')
+                self.assertFalse(other.stat().st_mode & 0o222)
+
+    def test_stale_cleanup_waits_for_commit_lock(self):
+        self.call('install', COMMIT)
+        for command in ('install', 'remove'):
+            stale = self.stale_build(COMMIT)
+            with (self.tree.parent / '.locks' / COMMIT).open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                process = subprocess.Popen([str(ROOT / 'bin/lean-mathlib'), command, COMMIT],
+                                           env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    time.sleep(0.2)
+                    self.assertIsNone(process.poll())
+                    self.assertTrue(stale.exists())
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                _, error = process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 0, error)
+                self.assertFalse(stale.exists())
 
     def test_remove_waits_for_build_lock(self):
         self.call('install', COMMIT)
