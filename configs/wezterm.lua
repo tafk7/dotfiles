@@ -24,7 +24,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'acad1ee198aa'
+local CONFIG_REVISION = 'b0c72bd9de07'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -96,6 +96,7 @@ local function host_ready(window, host)
   if wezterm.GLOBAL.forwarded_ports then wezterm.GLOBAL.forwarded_ports[host] = nil end
   if wezterm.GLOBAL.shared_forwards then wezterm.GLOBAL.shared_forwards[host] = nil end
   if ok then return true end
+  control_paths[host] = nil
   window:toast_notification('SSH', host .. ': not connected; reconnect the tab', nil, 5000)
   return false
 end

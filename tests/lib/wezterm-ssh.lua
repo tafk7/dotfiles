@@ -13,6 +13,7 @@ end
 local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
+local resolved_path, master_path
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', '-p', '22', 'dev' }
 local window = {
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
@@ -25,6 +26,7 @@ local pane = {
 local function reset(selected, overrides)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation = nil
+  resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
   local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'wb')); f:write(source); f:close()
   package.loaded.wezterm = {
     GLOBAL = {}, config_file = 'C:\\Temp\\.wezterm.lua',
@@ -41,8 +43,11 @@ local function reset(selected, overrides)
         if bad_path then return false, '', 'path failure' end
         return true, (a[#a]:gsub('^(%a):', function(d) return '/drives/' .. d:lower() end):gsub('\\', '/')) .. '\r\n', ''
       elseif tool == 'ssh' then
-        if has(a, '-G') then return true, 'controlpath /home/you/.ssh/cm-tab\n', '' end
-        if has(a, 'check') then return not dead, '', 'no master' end
+        if has(a, '-G') then return true, 'controlpath ' .. resolved_path .. '\n', '' end
+        if has(a, 'check') then
+          local live = not dead and has(a, 'ControlPath=' .. master_path)
+          return live, '', live and 'Master running (pid=73)' or 'no master'
+        end
         if die_on_operation == 'ssh' then dead = true; return false, '', 'master died' end
         if a[#a] == 'bash -lc "dl --wezterm-config"' then return true, 'login banner\n123456abcdef/wezterm.lua\n', '' end
         return true, '/home/you/.cache/wezterm-paste\n', ''
@@ -169,6 +174,18 @@ for _, value in ipairs { '', 'KEEP/p:LC_TAFK_WEZTERM' } do
   eq(config.set_environment_variables.WSLENV, value == '' and 'LC_TAFK_WEZTERM' or value)
 end
 wslenv = 'KEEP/p'
+
+-- A master lost between check and action still produces only that one toast.
+reset('wsl'); event('dl_fetch', '123456abcdef/report.txt')
+resolved_path, master_path = '/home/you/.ssh/cm-new', '/home/you/.ssh/cm-new'
+calls, toasts = {}, {}
+event('dl_fetch', '123456abcdef/report.txt')
+eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
+calls, toasts = {}, {}
+event('dl_fetch', '123456abcdef/report.txt')
+assert(has(calls[1], '-G'), 'failed master check did not invalidate the cached socket')
+assert(has(calls[2], 'ControlPath=' .. master_path))
+assert(toasts[1]:find('Saved ', 1, true))
 
 -- A master lost between check and action still produces only that one toast.
 for _, case in ipairs {
