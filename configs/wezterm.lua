@@ -6,6 +6,7 @@
 
 local SSH_ROUTE = 'windows' -- 'windows': key login; 'wsl': share the tab's login
 local SSH_WSL_DISTRO = nil -- nil: WSL's default distribution (see docs/customization.md)
+local SSH_LAUNCH_HOST = nil -- optional alias for an SSH-through-WSL launch-menu entry
 local PASTE_FALLBACK_HOST = nil -- e.g. 'dev', when the foreground host cannot be read
 local DL_DEST = nil -- nil: %USERPROFILE%\Downloads
 local UP_SOURCE = nil -- nil: %USERPROFILE%\Downloads, for bare names and the picker
@@ -13,6 +14,7 @@ local UP_SOURCE = nil -- nil: %USERPROFILE%\Downloads, for bare names and the pi
 -- Preserve these settings when updating from a host's generic config.
 local MACHINE_SETTINGS = {
   { 'SSH_ROUTE', SSH_ROUTE }, { 'SSH_WSL_DISTRO', SSH_WSL_DISTRO },
+  { 'SSH_LAUNCH_HOST', SSH_LAUNCH_HOST },
   { 'PASTE_FALLBACK_HOST', PASTE_FALLBACK_HOST }, { 'DL_DEST', DL_DEST }, { 'UP_SOURCE', UP_SOURCE },
 }
 
@@ -24,7 +26,7 @@ local config = wezterm.config_builder()
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'b0c72bd9de07'
+local CONFIG_REVISION = 'c2cc0706e8fb'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -175,8 +177,9 @@ config.default_prog = { 'powershell.exe', '-NoLogo' } -- instead of cmd.exe
 config.launch_menu = {
   { label = 'PowerShell', args = { 'powershell.exe', '-NoLogo' } },
 }
-if SSH_ROUTE == 'wsl' then
-  table.insert(config.launch_menu, { label = 'SSH through WSL (dev)', args = wsl_argv { 'ssh', 'dev' } })
+if SSH_ROUTE == 'wsl' and SSH_LAUNCH_HOST then
+  table.insert(config.launch_menu, { label = 'SSH through WSL (' .. SSH_LAUNCH_HOST .. ')',
+    args = wsl_argv { 'ssh', SSH_LAUNCH_HOST } })
 end
 config.automatically_reload_config = true
 config.scrollback_lines = 5000 -- tmux keeps the long 50k-line history

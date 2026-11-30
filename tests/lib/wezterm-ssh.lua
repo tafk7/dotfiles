@@ -168,14 +168,17 @@ reset('wsl'); bad_path = true; event('dl_fetch', '123456abcdef/report.txt')
 for _, a in ipairs(transport_calls()) do assert(not has(a, 'scp')) end
 assert(toasts[1]:find('path failure', 1, true))
 eq(config.set_environment_variables.WSLENV, 'KEEP/p:LC_TAFK_WEZTERM')
-assert(config.launch_menu[2].args[1] == 'wsl.exe')
+eq(#config.launch_menu, 1)
+reset('wsl', { SSH_LAUNCH_HOST = 'myhost' })
+eq(config.launch_menu[2].label, 'SSH through WSL (myhost)')
+eq(table.concat(config.launch_menu[2].args, '|'), 'wsl.exe|-d|Ubuntu|--exec|ssh|myhost')
 for _, value in ipairs { '', 'KEEP/p:LC_TAFK_WEZTERM' } do
   wslenv = value; reset('wsl')
   eq(config.set_environment_variables.WSLENV, value == '' and 'LC_TAFK_WEZTERM' or value)
 end
 wslenv = 'KEEP/p'
 
--- A master lost between check and action still produces only that one toast.
+-- A changed SSH config can be picked up after the old cached socket fails.
 reset('wsl'); event('dl_fetch', '123456abcdef/report.txt')
 resolved_path, master_path = '/home/you/.ssh/cm-new', '/home/you/.ssh/cm-new'
 calls, toasts = {}, {}
@@ -203,13 +206,14 @@ eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
 transport_calls()
 
 -- Updating the generic copy keeps this machine's chosen transport.
-reset('wsl', { PASTE_FALLBACK_HOST = 'myhost', DL_DEST = 'D:\\Incoming % files', UP_SOURCE = 'E:\\Uploads' }); update()
+reset('wsl', { SSH_LAUNCH_HOST = 'myhost', PASTE_FALLBACK_HOST = 'myhost', DL_DEST = 'D:\\Incoming % files', UP_SOURCE = 'E:\\Uploads' }); update()
 local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'rb'))
 local updated = f:read('*a'); f:close()
 local function setting(name)
   return assert(loadstring('return ' .. assert(updated:match('local ' .. name .. ' = ([^\n]+)'))))()
 end
 eq(setting('SSH_ROUTE'), 'wsl'); eq(setting('SSH_WSL_DISTRO'), 'Ubuntu')
+eq(setting('SSH_LAUNCH_HOST'), 'myhost')
 eq(setting('PASTE_FALLBACK_HOST'), 'myhost'); eq(setting('DL_DEST'), 'D:\\Incoming % files'); eq(setting('UP_SOURCE'), 'E:\\Uploads')
 end
 local ok, err = xpcall(main, debug.traceback)

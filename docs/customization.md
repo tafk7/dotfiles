@@ -329,12 +329,13 @@ accepts as the account, whatever the repository.
 
 ## WezTerm SSH through WSL
 
-The Windows copy, `%USERPROFILE%\.wezterm.lua`, has five machine settings
+The Windows copy, `%USERPROFILE%\.wezterm.lua`, has six machine settings
 at the top. Config updates from the host preserve them:
 
 ```lua
 local SSH_ROUTE = 'windows' -- 'windows' or 'wsl'
 local SSH_WSL_DISTRO = nil -- nil: default WSL distribution; or 'Ubuntu'
+local SSH_LAUNCH_HOST = nil -- optional alias for the WSL SSH launch menu
 local PASTE_FALLBACK_HOST = nil -- optional alias when the foreground host is unavailable
 local DL_DEST = nil -- nil: Windows Downloads folder
 local UP_SOURCE = nil -- nil: Windows Downloads folder
@@ -375,8 +376,9 @@ Set up a password-login laptop:
 5. Remove any interim `LocalForward` for these tool ports from the Windows
    and WSL SSH configs, including `config.local`. Close the old connections
    that still hold those ports, then open a new tab with `wsl ssh dev`
-   (or `wsl -d Ubuntu ssh dev`) in PowerShell. The launch menu also has
-   an “SSH through WSL (dev)” entry; edit that example alias as needed.
+   (or `wsl -d Ubuntu ssh dev`) in PowerShell. Set `SSH_LAUNCH_HOST = 'dev'`
+   to add an “SSH through WSL (dev)” launch-menu entry. `nil` omits it;
+   config updates preserve the alias with the other machine settings.
 6. Type the password once, then press Ctrl+Alt+P. The forwards listen in WSL
    on `127.0.0.1`, and WezTerm checks them from Windows before reporting
    success. WSL2's default localhost forwarding should make them available
