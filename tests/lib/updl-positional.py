@@ -77,9 +77,10 @@ class Transfers(unittest.TestCase):
                 result = self.run_dl("a", "b", path)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 requests = values(result.stdout, "dl_fetch")
-                self.assertEqual(len(requests), 2)
-                self.assertEqual([v.split("\n")[1] for v in requests], [path, path])
-                self.assertEqual([v.split("\n")[0].split("/")[1] for v in requests], ["a", "b"])
+                self.assertEqual(len(requests), 1)
+                rows = requests[0].split("\n")
+                self.assertEqual(rows[:2], ["batch", path])
+                self.assertEqual([v.split("/")[1] for v in rows[2:]], ["a", "b"])
 
     def test_download_host_names_are_all_sources(self):
         for last in ["b", "./b", str(self.work / "b"), "C:relative", "~literal"]:
@@ -88,7 +89,8 @@ class Transfers(unittest.TestCase):
                     (self.work / last).write_text(last)
                 result = self.run_dl("a", last)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assertEqual(len(values(result.stdout, "dl_fetch")), 2)
+                self.assertEqual(len(values(result.stdout, "dl_fetch")), 1)
+                self.assertEqual(len(values(result.stdout, "dl_fetch")[0].split("\n")), 4)
 
     def test_destination_without_download_source(self):
         for path in WINDOWS:
@@ -139,7 +141,7 @@ class Transfers(unittest.TestCase):
                 rc, requests, error = self.upload(src, ".")
                 self.assertNotEqual(rc, 0)
                 self.assertEqual(requests, [])
-                self.assertIn("source must be a full Windows path", error)
+                self.assertIn("full Windows path", error)
 
     def test_removed_bare_and_home_sources(self):
         for src in ["report.txt", "~/Desktop/a", str(self.home / "a"), "~"]:
@@ -199,6 +201,13 @@ class Transfers(unittest.TestCase):
         self.assertIn("quote", error)
         self.assertIn("drop", error)
         self.assertNotIn("bare up", error)
+
+    def test_stripped_download_destination_message(self):
+        result = self.run_dl("a", "C:UsersyouDesktop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Windows path", result.stderr.decode())
+        self.assertNotIn("source", result.stderr.decode())
+        self.assertEqual(values(result.stdout, "dl_fetch"), [])
 
     def test_missing_upload_directory_has_a_directory_error(self):
         rc, requests, error = self.upload("C:/a", "D:/b", "missing/")

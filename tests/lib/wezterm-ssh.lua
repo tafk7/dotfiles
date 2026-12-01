@@ -14,8 +14,9 @@ local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path, configured_distro, default_distro, child_failure
+local download_mock = dofile(arg[0]:gsub('wezterm%-ssh.lua$', 'wezterm-download-mock.lua'))
 local folder_failure, move_failure
-local temp_path, canonical_paths, known_paths
+local temp_path, canonical_paths, known_paths, status_payloads
 local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
@@ -35,7 +36,7 @@ local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation, child_failure = nil, nil
   folder_failure, move_failure = nil, nil
-  temp_path, canonical_paths, known_paths = 'C:\\Temp\\dl.tmp', {}, {}
+  temp_path, canonical_paths, known_paths, status_payloads = 'C:\\Temp\\dl.tmp', {}, {}, {}
   foreground, procs, lookups = nil, {}, 0
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
@@ -72,6 +73,10 @@ local function reset(selected, overrides, distro)
         if a[#a] == 'bash -lc "dl --wezterm-config"' then return true, 'login banner\n123456abcdef/wezterm.lua\n', '' end
         return true, '/home/you/.cache/wezterm-paste\n', ''
       elseif tool == 'scp' then
+        if a[#a]:find('/.status', 1, true) then
+          local native = a[#a - 1]:gsub('^/drives/(%a)/', function(drive) return drive:upper() .. ':/' end):gsub('/', '\\')
+          local file = assert(io.open(native, 'rb')); table.insert(status_payloads, file:read('*a')); file:close()
+        end
         if die_on_operation == 'scp' then dead = true; return false, '', 'master died' end
         if a[#a - 1]:find('wezterm.lua', 1, true) then
           local f = assert(io.open('C:\\Temp\\.wezterm.lua.new', 'wb'))
@@ -80,6 +85,33 @@ local function reset(selected, overrides, distro)
         return true, '', ''
       elseif tool == 'powershell.exe' then
         local script = a[#a]
+        if script:find('$staged = @(', 1, true) then
+          return download_mock(script, { known = known_paths, canonical = canonical_paths, temp = temp_path,
+            folder_failure = folder_failure, move_failure = move_failure,
+            run = package.loaded.wezterm.run_child_process,
+            decode = function(value)
+              if value:find('%z') or value:sub(1, 2) == '\255\254' or value:sub(1, 2) == '\254\255' then
+                local be = value:sub(1, 2) == '\254\255' or value:byte(1) == 0
+                if value:sub(1, 2) == '\255\254' or value:sub(1, 2) == '\254\255' then value = value:sub(3) end
+                local output = {}
+                local function unit(index)
+                  local a, b = value:byte(index, index + 1)
+                  return be and a * 256 + b or b * 256 + a
+                end
+                local index = 1
+                while index < #value do
+                  local n = unit(index); index = index + 2
+                  if n >= 0xd800 and n <= 0xdbff then
+                    n = 0x10000 + (n - 0xd800) * 1024 + unit(index) - 0xdc00; index = index + 2
+                  end
+                  table.insert(output, vim.fn.nr2char(n))
+                end
+                return table.concat(output)
+              end
+              return value
+            end,
+          })
+        end
         if script:find('GetFolderPath', 1, true) then
           local rows = {}
           for _, label in ipairs { 'Downloads', 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music' } do
@@ -147,6 +179,127 @@ local function transport_calls()
     end
   end
   return result
+end
+
+if os.getenv('WEZTERM_TRANSFER_ROUND2') == '1' then
+  local failures = {}
+  local function check(label, fn)
+    local ok, why = pcall(fn)
+    print(label .. ': ' .. (ok and 'PASS' or ('FAIL: ' .. tostring(why))))
+    if not ok then table.insert(failures, label) end
+  end
+  local function count(tool)
+    local n = 0; for _, a in ipairs(calls) do if executable(a) == tool then n = n + 1 end end; return n
+  end
+  local function download(name, dest, object)
+    handlers['user-var-changed'](object or window, pane, 'dl_fetch', '123456abcdef/' .. name .. (dest and ('\n' .. dest) or ''))
+  end
+  local function batch(dest)
+    event('dl_fetch', 'batch\n' .. (dest or '') .. '\n123456abcdef/a.txt\n123456abcdee/b.txt')
+  end
+  local function upload()
+    local path = 'C:\\Users\\you\\Downloads\\report.txt'
+    local file = assert(io.open(path, 'wb')); file:write('test'); file:close()
+    event('up_request', '123456abcdef\n' .. path .. '\ndev:/tmp/')
+    os.remove(path)
+  end
+  argv = { 'ssh.exe', 'dev' }
+  check('one question for a batch, both files saved', function()
+    reset('windows'); batch('C:/Users/you/Desktop'); eq(#actions, 1)
+    local rows = ''; for _, choice in ipairs(actions[1].arg.choices) do rows = rows .. choice.label end
+    assert(rows:find('a.txt', 1, true) and rows:find('b.txt', 1, true))
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(count('scp'), 2)
+  end)
+  check('dl over dl cancels without old callback', function()
+    reset('windows'); download('a.txt', 'C:/Users/you/Desktop')
+    local old = actions[1].arg.action.callback
+    download('b.txt', 'C:/Users/you/Desktop', setmetatable({}, { __index = window }))
+    eq(#actions, 2); assert(toasts[1]:find('Not saved: a.txt', 1, true))
+    old(window, pane, 'yes'); eq(count('scp'), 0)
+    actions[2].arg.action.callback(window, pane, 'yes'); eq(count('scp'), 1)
+  end)
+  check('dl over up writes cancel immediately', function()
+    reset('windows'); upload(); local old = actions[1].arg.action.callback
+    download('a.txt', 'C:/Users/you/Desktop'); eq(#actions, 2); eq(count('scp'), 1)
+    eq(status_payloads[1], 'cancel')
+    old(window, pane, 'yes'); eq(count('scp'), 1)
+    assert(calls[#calls][#calls[#calls]]:find('/.status', 1, true))
+  end)
+  check('up over dl names unsaved batch', function()
+    reset('windows'); batch('C:/Users/you/Desktop'); local old = actions[1].arg.action.callback
+    upload(); eq(#actions, 2); assert(toasts[1]:find('a.txt', 1, true) and toasts[1]:find('b.txt', 1, true))
+    old(window, pane, 'yes'); eq(count('scp'), 0)
+  end)
+  check('plain single file process budget', function()
+    reset('windows'); download('a.txt'); eq(count('scp'), 1); eq(count('powershell.exe'), 1)
+  end)
+  check('single document file preflight budget with local roots', function()
+    reset('windows', { DL_FOLDERS = { 'E:/Reports', 'F:/Reports' } })
+    download('a.txt', 'C:/Users/you/Desktop'); eq(#actions, 1); eq(count('powershell.exe'), 1)
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(count('powershell.exe'), 2)
+  end)
+  check('batch cancel saves neither file', function()
+    reset('windows'); batch('C:/Users/you/Desktop'); eq(#actions, 1)
+    actions[1].arg.action.callback(window, pane, 'no'); eq(count('scp'), 0)
+    assert(toasts[1]:find('a.txt', 1, true) and toasts[1]:find('b.txt', 1, true))
+  end)
+  check('questions in different windows remain independent', function()
+    reset('windows'); download('a.txt', 'C:/Users/you/Desktop')
+    local other = setmetatable({ window_id = function() return 8 end }, { __index = window })
+    download('b.txt', 'C:/Users/you/Desktop', other); eq(#actions, 2); eq(#toasts, 0)
+    actions[1].arg.action.callback(window, pane, 'yes'); actions[2].arg.action.callback(other, pane, 'yes'); eq(count('scp'), 2)
+  end)
+  for _, overrides in ipairs { {}, { DL_DEST = 'D:/Incoming' } } do
+    check('UNC Documents does not stop plain dl ' .. tostring(overrides.DL_DEST), function()
+      reset('windows', overrides); known_paths.Documents = '\\\\server\\share\\Documents'
+      download('a.txt'); eq(count('scp'), 1); eq(#actions, 0)
+    end)
+  end
+  check('UNC Documents is skipped for Desktop approval', function()
+    reset('windows'); known_paths.Documents = '\\\\server\\share\\Documents'
+    download('a.txt', 'C:/Users/you/Desktop'); eq(#actions, 1)
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(count('scp'), 1)
+  end)
+  for _, overrides in ipairs { {}, { DL_DEST = 'D:/Incoming' } } do
+    check('plain batch one PowerShell, no native compile ' .. tostring(overrides.DL_DEST), function()
+      reset('windows', overrides); batch(); eq(count('scp'), 2); eq(count('powershell.exe'), 1)
+      for _, a in ipairs(calls) do if executable(a) == 'powershell.exe' then
+        assert(a[#a]:find("if ($path.Contains('~'))", 1, true), 'native compilation is not conditional')
+      end end
+    end)
+  end
+  check('Desktop batch one preflight and one save process', function()
+    reset('windows', { DL_FOLDERS = { 'E:/Reports', 'F:/Reports' } })
+    batch('C:/Users/you/Desktop'); eq(count('powershell.exe'), 1); eq(#actions, 1)
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(count('powershell.exe'), 2); eq(count('scp'), 2)
+  end)
+  check('non-ASCII cleanup belongs to PowerShell finally', function()
+    reset('windows', { DL_DEST = 'D:/résumé' }); move_failure = 'Access denied'; download('a.txt')
+    local script = ''; for _, a in ipairs(calls) do if executable(a) == 'powershell.exe' then script = script .. a[#a] end end
+    assert(script:find('finally', 1, true) and script:find('[IO.File]::Delete($temp)', 1, true))
+    assert(not source:find('os.remove(temp)', 1, true))
+  end)
+  for _, ext in ipairs { 'scf', 'library-ms', 'searchConnector-ms', 'pif', 'appref-ms', 'jar', 'chm', 'msc',
+      'settingcontent-ms', 'application', 'gadget', 'ins', 'isp', 'job', 'mde', 'mst', 'psc1', 'sct', 'shb', 'shs', 'ws' } do
+    check('additional active extension ' .. ext, function()
+      reset('windows'); download('a.' .. ext:upper(), 'C:/Users/you/Desktop'); eq(#actions, 0); eq(count('scp'), 0)
+      assert(#toasts > 0)
+    end)
+  end
+  check('desktop.ini is refused outside Downloads', function()
+    reset('windows'); download('DESKTOP.INI', 'C:/Users/you/Desktop/sub'); eq(#actions, 0); eq(count('scp'), 0)
+  end)
+  for _, dest in ipairs { '', 'C:/Users/you/Desktop' } do
+    for _, name in ipairs { '../secret', 'a b', 'é.txt', 'a;cmd', 'a$var', 'a\\b', 'a:stream' } do
+      check('strict staging grammar ' .. dest .. ' ' .. name, function()
+        reset('windows'); event('dl_fetch', 'batch\n' .. dest .. '\n123456abcdef/good.txt\n123456abcdee/' .. name)
+        eq(#calls, 0); eq(#actions, 0)
+        event('dl_fetch', '123456abcdef/' .. name .. (dest ~= '' and ('\n' .. dest) or ''))
+        eq(#calls, 0); eq(#actions, 0)
+      end)
+    end
+  end
+  assert(#failures == 0, table.concat(failures, '\n')); return
 end
 
 if os.getenv('WEZTERM_TRANSFER_REVIEW') == '1' then
@@ -222,26 +375,26 @@ if os.getenv('WEZTERM_TRANSFER_REVIEW') == '1' then
     for _, a in ipairs(calls) do
       if a[#a]:find('[IO.FileMode]::CreateNew', 1, true) then reserve = a[#a] end
     end
-    assert(reserve and reserve:find('C:\\Users\\you\\Downloads', 1, true))
+    assert(reserve and reserve:find("Namespace('shell:Downloads')", 1, true))
     assert(reserve:find('[Guid]::NewGuid()', 1, true))
   end)
-  check('fresh window wrappers share one question queue', function()
+  check('fresh window wrappers replace one owned question', function()
     reset('windows')
     local a, b = setmetatable({}, { __index = window }), setmetatable({}, { __index = window })
     request('a.txt', 'C:/Users/you/Desktop', a); request('b.txt', 'C:/Users/you/Desktop', b, '123456abcdee')
-    eq(#actions, 1); actions[1].arg.action.callback(a, pane, 'yes'); eq(#actions, 2)
-    actions[2].arg.action.callback(b, pane, 'yes'); eq(#scps(), 2)
+    eq(#actions, 2); actions[1].arg.action.callback(a, pane, 'yes'); eq(#scps(), 0)
+    actions[2].arg.action.callback(b, pane, 'yes'); eq(#scps(), 1)
   end)
   check('plain download bypasses unanswered question', function()
     reset('windows'); request('a.txt', 'C:/Users/you/Desktop'); request('b.txt')
     eq(#actions, 1); eq(#scps(), 1)
   end)
-  check('replaced overlay discards pending entries and stale answers', function()
+  check('Esc and replacement discard owned questions and stale answers', function()
     reset('windows'); request('a.txt', 'C:/Users/you/Desktop'); request('b.txt', 'C:/Users/you/Desktop', nil, '123456abcdee')
-    local callback = actions[1].arg.action.callback
-    callback(window, pane, nil); eq(#actions, 1); eq(#scps(), 0); assert(#toasts >= 2)
+    local callback = actions[2].arg.action.callback
+    callback(window, pane, nil); eq(#actions, 2); eq(#scps(), 0); assert(#toasts >= 2)
     callback(window, pane, 'yes'); eq(#scps(), 0)
-    request('c.txt', 'C:/Users/you/Desktop'); eq(#actions, 2)
+    request('c.txt', 'C:/Users/you/Desktop'); eq(#actions, 3)
   end)
   check('canonical DL_DEST fetches directly', function()
     reset('windows', { DL_DEST = 'D:/Incoming/' }); canonical_paths['D:\\Incoming\\'] = 'D:\\Incoming'
@@ -250,7 +403,7 @@ if os.getenv('WEZTERM_TRANSFER_REVIEW') == '1' then
   check('OneDrive attributes do not equal junctions', function()
     reset('windows'); request('report.txt')
     local script
-    for _, a in ipairs(calls) do if a[#a]:find('$path = ', 1, true) then script = a[#a] end end
+    for _, a in ipairs(calls) do if a[#a]:find('Resolve-DownloadDirectory', 1, true) then script = a[#a] end end
     assert(script:find('.LinkType', 1, true) and script:find('Junction', 1, true) and script:find('SymbolicLink', 1, true))
     assert(not script:find('if ($parent.Attributes -band', 1, true))
   end)
@@ -269,8 +422,8 @@ if os.getenv('WEZTERM_TRANSFER_REVIEW') == '1' then
   end
   check('folder error toast is one line', function()
     reset('windows'); folder_failure = 'Access denied\r\nAt line:1 char:22\r\n+ CategoryInfo: error'
-    request('report.txt'); eq(toasts[1], 'Access denied')
-    assert(calls[#calls][#calls[#calls]]:find('.Exception.Message', 1, true))
+    request('report.txt'); eq(toasts[1], 'Download failed: Access denied')
+    assert(calls[1][#calls[1]]:find('.Exception.Message', 1, true))
   end)
   check('failed fetch cleans reserved temporary file', function()
     reset('windows'); die_on_operation = 'scp'; request('report.txt')
@@ -363,12 +516,12 @@ for _, r in ipairs { 'windows', 'wsl' } do
     eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'no')
     for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
   end)
-  check('queued download questions ' .. r, function()
+  check('replacement download questions ' .. r, function()
     reset(r); event('dl_fetch', '123456abcdef/report.txt\nC:/Users/you/Desktop')
     event('dl_fetch', '123456abcdee/other.txt\nC:/Users/you/Desktop')
-    eq(#actions, 1)
-    actions[1].arg.action.callback(window, pane, 'path'); eq(#actions, 2)
-    actions[2].arg.action.callback(window, pane, 'no'); eq(#actions, 3)
+    eq(#actions, 2)
+    actions[1].arg.action.callback(window, pane, 'yes')
+    actions[2].arg.action.callback(window, pane, 'path'); eq(#actions, 3)
     actions[3].arg.action.callback(window, pane, 'yes')
     local t = transport_calls(); eq(t[#t][#t[#t] - 1], 'dev:.cache/dl/123456abcdee/other.txt')
   end)

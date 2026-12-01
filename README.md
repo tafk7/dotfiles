@@ -211,7 +211,11 @@ yo <command>              # print output and copy it to the clipboard
   must be in your laptop's Desktop, Documents, Pictures, Videos or Music,
   including subfolders and OneDrive redirects, or in a folder you list under
   `DL_FOLDERS` in [your local settings](docs/customization.md#wezterm-download-folders).
-  Outside Downloads it refuses dot names, executable/script files and PowerShell
+  Each multi-file download to another folder gets one question for the batch.
+  Opening another transfer or settings question cancels the unanswered one;
+  an upload cancellation returns to the host immediately. Plain downloads
+  continue while a question waits.
+  Outside Downloads it refuses dot names, executable/script files, `desktop.ini` and PowerShell
   profile folders. System/startup folders, junctions/symlinks, mount points,
   drive roots and network/device paths are always refused.
   It fetches with scp from the tab's

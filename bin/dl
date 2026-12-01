@@ -10,12 +10,13 @@
 #
 # WINDIR is the last argument when Windows-shaped: C:\..., C:/..., \\server\share\...,
 # /C:/... or file:///C:/.... Quote pasted paths for bash. Other folders ask
-# on the laptop first and must be in its allowed document folders. System,
+# on the laptop first (one question per batch), in its document folders. System,
 # startup and network/device folders are refused. Configure DL_FOLDERS locally.
 #
 # The host can't reach the laptop, so the laptop fetches: dl copies each file to
 # a private ~/.cache/dl/<id>/<name> and sets the terminal user variable dl_fetch
-# to "<id>/<name>" or "<id>/<name>\n<WINDIR>" (OSC 1337 SetUserVar,
+# to "<id>/<name>" or "<id>/<name>\n<WINDIR>" for one file, or
+# "batch\n<WINDIR or empty>\n<id>/<name>\n..." for multiple files (OSC 1337 SetUserVar,
 # wrapped for tmux's passthrough).
 # WezTerm (configs/wezterm.lua) then runs `scp <the tab's ssh host>:.cache/dl/
 # <id>/<name>` into the selected folder, without overwriting a file. WezTerm fetches
@@ -61,7 +62,7 @@ check_args() {
         [[ "$arg" != --to ]] || die "--to is not supported; put the destination last"
         [[ "$arg" != *[[:cntrl:]]* ]] || die "an argument has a control character"
         if [[ "$arg" =~ ^[A-Za-z]:([^/\\]|$) && ! -e "$arg" ]]; then
-            die "source must be a full Windows path: $arg; bash may have removed backslashes: quote it, or drop it into the terminal"
+            die "give a full Windows path: $arg; bash may have removed backslashes: quote it, or drop it into the terminal"
         fi
         if windows_path "$arg"; then native_windows_path "$arg" >/dev/null || die "invalid Windows path: $arg"; fi
     done
@@ -305,15 +306,18 @@ done
 for file in "${resolved_files[@]}"; do
     staged_files+=("$(stage "$file")")
 done
+if (( ${#staged_files[@]} > 1 )); then
+    printf -v batch '%s\n' "${staged_files[@]}"
+    signal dl_fetch "batch"$'\n'"$windir"$'\n'"${batch%$'\n'}"
+else
+    signal dl_fetch "${staged_files[0]}${windir:+$'\n'$windir}"
+fi
 for i in "${!resolved_files[@]}"; do
     file="${resolved_files[$i]}"
     staged="${staged_files[$i]}"
-    signal dl_fetch "$staged${windir:+$'\n'$windir}"
     if [[ -n "$windir" ]]; then
         echo "dl: sent ${staged#*/} ($(human_size "$file")) to WezTerm's $windir; without WezTerm: scp $(ps_quote "$host:$STAGE_REL/$staged") $(ps_quote "$(native_windows_path "$windir")")" >&2
     else
         echo "dl: sent ${staged#*/} ($(human_size "$file")) to WezTerm's Downloads; without WezTerm: scp $host:$STAGE_REL/$staged ." >&2
     fi
-    # One fetch at a time reads more clearly in WezTerm's notifications.
-    (( i == ${#resolved_files[@]} - 1 )) || sleep 0.2
 done

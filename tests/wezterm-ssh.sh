@@ -9,4 +9,5 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 cd "$TEST_ROOT"
 "$NVIM_BIN" --headless --clean -l "$ROOT/tests/lib/wezterm-ssh.lua" "$ROOT/configs/wezterm.lua"
 WEZTERM_TRANSFER_REVIEW=1 "$NVIM_BIN" --headless --clean -l "$ROOT/tests/lib/wezterm-ssh.lua" "$ROOT/configs/wezterm.lua"
+WEZTERM_TRANSFER_ROUND2=1 "$NVIM_BIN" --headless --clean -l "$ROOT/tests/lib/wezterm-ssh.lua" "$ROOT/configs/wezterm.lua"
 echo 'wezterm-ssh: ok'

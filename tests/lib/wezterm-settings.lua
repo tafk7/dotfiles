@@ -9,6 +9,7 @@ local function write(path, value)
   local f = assert(io.open(path, 'wb')); assert(f:write(value)); assert(f:close())
 end
 local source = assert(read(arg[1]))
+local download_mock = dofile(arg[0]:gsub('wezterm%-settings.lua$', 'wezterm-download-mock.lua'))
 local target, local_path = 'C:\\Users\\you\\.wezterm.lua', 'C:\\Users\\you\\.wezterm.local.lua'
 local getenv = os.getenv
 os.getenv = function(name)
@@ -50,6 +51,10 @@ local function reset(local_text, old)
       table.insert(calls, a)
       if a[1] == 'powershell.exe' then
         local script = a[#a]
+        if script:find('$staged = @(', 1, true) then
+          return download_mock(script, { known = {}, canonical = {}, temp = 'C:\\Temp\\dl.tmp',
+            run = package.loaded.wezterm.run_child_process, decode = function(value) return value end })
+        end
         if script:find('GetFolderPath', 1, true) then
           return true, 'Downloads\tC:\\Users\\you\\Downloads\r\nDesktop\tC:\\Users\\you\\Desktop\r\nDocuments\tC:\\Users\\you\\Documents\r\n', ''
         end
@@ -209,12 +214,14 @@ for _, route in ipairs { 'windows', 'wsl' } do
   eq(table.concat(actions[1].arg.args, '|'), command)
   event('dl_fetch', '123456abcdef/report.txt')
   eq(#actions, 1) -- DL_DEST is the user's default download folder; no question.
-  local scp = calls[#calls - 1]
+  local scp = calls[#calls]
   eq(scp[#scp - 1], 'myhost:.cache/dl/123456abcdef/report.txt')
   eq(scp[#scp], route == 'wsl' and '/drives/c/Temp/dl.tmp' or 'C:\\Temp\\dl.tmp')
-  assert(calls[#calls][#calls[#calls]]:find("$dir = 'D:\\Incoming'", 1, true))
+  local native
+  for _, call in ipairs(calls) do if call[1] == 'powershell.exe' then native = call[#call] end end
+  assert(native:find("$default = 'D:\\Incoming'", 1, true))
   argv = { 'ssh.exe', 'dev' }; event('dl_fetch', '123456abcdef/report.txt')
-  scp = calls[#calls - 1]
+  scp = calls[#calls]
   eq(scp[#scp - 1], 'dev:.cache/dl/123456abcdef/report.txt')
 end
 reset("return { SSH_ROUTE = 'wsl', MAIN_HOST = 'dev' }")

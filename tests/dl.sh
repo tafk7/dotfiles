@@ -42,9 +42,9 @@ grep -q "scp .*:.cache/dl/$staged \.$" "$TEST_ROOT/err" || fail "no scp fallback
 out="$(TMUX=/tmp/x,1,0 run 'my report.txt')"
 [[ "$out" == $'\ePtmux;\e\e]1337;SetUserVar=dl_fetch='*$'\a\e\\' ]] || fail "tmux sequence: $(printf %q "$out")"
 
-# --- Several files: one variable each.
+# --- Several files: one batch variable with an empty default destination.
 printf a > a.txt; printf b > b.txt
-[[ "$(uservar "$(run a.txt b.txt)" | sed 's|.*/||' | tr '\n' ' ')" == 'a.txt b.txt ' ]] || fail "two files"
+[[ "$(uservar "$(run a.txt b.txt)" | tail -n +3 | sed 's|.*/||' | tr '\n' ' ')" == 'a.txt b.txt ' ]] || fail "two files"
 
 # --- DL_PATH: a relative name not found here is looked up there, in order.
 printf one > "$TEST_ROOT/lib/configs/x.lua"

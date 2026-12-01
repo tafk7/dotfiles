@@ -334,7 +334,12 @@ folder. Plain `dl` saves there without a question. A supplied destination in
 that folder also saves directly. Other destinations must be within your
 Desktop, Documents, Pictures, Videos or Music known folders, or inside a root
 you add to `DL_FOLDERS`. Windows resolves the known folders on the laptop,
-so a Desktop or Documents folder redirected into OneDrive counts.
+so a Desktop or Documents folder redirected into OneDrive counts. A known
+folder redirected onto a network share is skipped, without preventing saves
+to Downloads or the other allowed local folders. Folder resolution runs once
+per batch. Plain downloads use one PowerShell process, and an approved
+document download uses two; native short-name expansion runs only for paths
+containing `~`.
 
 For example, your `%USERPROFILE%\.wezterm.local.lua` can include:
 
@@ -350,16 +355,20 @@ adds no roots. Entries grant permission to ask about saving inside those
 folders and their subfolders; they do not remove the question or file checks.
 Set this list yourself on the laptop. Any program on the host can request a
 save through terminal output, so the question starts with Cancel and names
-the requested destination and file. Multiple files get separate questions;
-plain downloads continue while a question waits. Esc or replacement by
-another selector discards all pending download questions in that window and
-reports which files were not saved.
+the requested destination and files. Multiple files sent together to one
+folder get one question for the whole batch. Plain downloads continue while
+a question waits. Esc cancels the batch. Opening another transfer or settings
+question in that window cancels the unanswered question first and reports
+which download files were not saved, or immediately tells the host to cancel
+an upload. Other windows keep their own questions.
 
 Everywhere outside Downloads/`DL_DEST`, `dl` refuses any path component or
 file name starting with `.`, the Documents `WindowsPowerShell` and `PowerShell`
 profile trees, and executable/script extensions (case-insensitive):
 `.lua .ps1 .psm1 .psd1 .bat .cmd .com .exe .dll .scr .lnk .url .vbs .vbe
-.js .jse .wsf .wsh .hta .msi .msp .reg .cpl`. Trailing dots/spaces do not
+.js .jse .wsf .wsh .hta .msi .msp .reg .cpl .scf .library-ms .searchConnector-ms
+.pif .appref-ms .jar .chm .msc .settingcontent-ms .application .gadget .ins .isp
+.job .mde .mst .psc1 .sct .shb .shs .ws`, plus the name `desktop.ini`. Trailing dots/spaces do not
 bypass these checks. System/startup folders, drive roots, junctions,
 symbolic links, mount points, and network/device paths are refused even in
 configured roots. OneDrive placeholders are allowed; they are not junctions.
