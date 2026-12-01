@@ -15,9 +15,11 @@ local function has(a, v) for _, x in ipairs(a) do if x == v then return true end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path, configured_distro, default_distro, child_failure
 local folder_failure, move_failure
+local temp_path, canonical_paths, known_paths
 local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
+  window_id = function() return 7 end,
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
   perform_action = function(_, action) table.insert(actions, action) end,
 }
@@ -33,6 +35,7 @@ local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation, child_failure = nil, nil
   folder_failure, move_failure = nil, nil
+  temp_path, canonical_paths, known_paths = 'C:\\Temp\\dl.tmp', {}, {}
   foreground, procs, lookups = nil, {}, 0
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
@@ -77,14 +80,25 @@ local function reset(selected, overrides, distro)
         return true, '', ''
       elseif tool == 'powershell.exe' then
         local script = a[#a]
-        if script:find('GetTempFileName', 1, true) then return true, 'C:\\Temp\\dl.tmp\r\n', '' end
+        if script:find('GetFolderPath', 1, true) then
+          local rows = {}
+          for _, label in ipairs { 'Downloads', 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music' } do
+            table.insert(rows, label .. '\t' .. (known_paths[label] or ('C:\\Users\\you\\' .. label)))
+          end
+          return true, table.concat(rows, '\r\n') .. '\r\n', ''
+        end
+        if script:find('GetTempFileName', 1, true) or script:find('[IO.FileMode]::CreateNew', 1, true) then
+          local f = assert(io.open(temp_path, 'wb')); f:close()
+          return true, temp_path .. '\r\n', ''
+        end
         if script:find('[IO.File]::Move', 1, true) then
           if move_failure then return false, '', move_failure end
           return true, 'C:\\Users\\you\\Downloads\\report.txt\r\n', ''
         end
         if script:find('$path = ', 1, true) then
           if folder_failure then return false, '', folder_failure end
-          return true, (assert(script:match("%$path = '([^']*)'"))) .. '\r\n', ''
+          local path = assert(script:match("%$path = '([^']*)'"))
+          return true, (canonical_paths[path] or path) .. '\r\n', ''
         end
         return true, 'report.txt\r\n', ''
       end
@@ -96,7 +110,12 @@ local function reset(selected, overrides, distro)
   local values = { SSH_ROUTE = route, SSH_WSL_DISTRO = configured_distro or nil }
   for name, value in pairs(overrides or {}) do values[name] = value end
   local lines = { 'return {' }
-  for name, value in pairs(values) do table.insert(lines, name .. ' = ' .. string.format('%q', value) .. ',') end
+  for name, value in pairs(values) do
+    if type(value) == 'table' then
+      local entries = {}; for _, entry in ipairs(value) do table.insert(entries, string.format('%q', entry)) end
+      table.insert(lines, name .. ' = {' .. table.concat(entries, ',') .. '},')
+    else table.insert(lines, name .. ' = ' .. string.format('%q', value) .. ',') end
+  end
   table.insert(lines, '}')
   local f = assert(io.open('C:\\Users\\you\\.wezterm.local.lua', 'wb'))
   f:write(table.concat(lines, '\n')); f:close()
@@ -128,6 +147,141 @@ local function transport_calls()
     end
   end
   return result
+end
+
+if os.getenv('WEZTERM_TRANSFER_REVIEW') == '1' then
+  local failures = {}
+  local function check(label, fn)
+    local ok, why = pcall(fn)
+    print(label .. ': ' .. (ok and 'PASS' or ('FAIL: ' .. tostring(why))))
+    if not ok then table.insert(failures, label) end
+  end
+  local function scps()
+    local result = {}; for _, a in ipairs(calls) do if executable(a) == 'scp' then table.insert(result, a) end end
+    return result
+  end
+  local function request(name, dest, object, id)
+    return handlers['user-var-changed'](object or window, pane, 'dl_fetch', (id or '123456abcdef') .. '/' .. name .. (dest and ('\n' .. dest) or ''))
+  end
+  argv = { 'ssh.exe', 'dev' }
+  for _, bad in ipairs {
+    { '.wezterm.local.lua', 'C:/Users/you' }, { 'profile.ps1', 'C:/Users/you/Documents/WindowsPowerShell' },
+    { 'profile.PS1', 'C:/Users/you/Documents/PowerShell' }, { 'link.lnk', 'C:/Users/you/Start Menu' },
+    { 'report.txt', 'C:/Users/you/AppData' }, { 'report.txt', 'C:/Users/you/Desktop/.config' },
+    { '.secret', 'C:/Users/you/Desktop' }, { 'report.txt', 'C:/Users/you/DesktopExtra' },
+  } do
+    check('allowlist refusal ' .. bad[1] .. ' ' .. bad[2], function()
+      reset('windows'); request(bad[1], bad[2]); eq(#actions, 0); eq(#scps(), 0); assert(#toasts > 0)
+    end)
+  end
+  for _, ext in ipairs { 'lua', 'ps1', 'psm1', 'psd1', 'bat', 'cmd', 'com', 'exe', 'dll', 'scr', 'lnk',
+    'url', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'msi', 'msp', 'reg', 'cpl' } do
+    check('active extension ' .. ext, function()
+      reset('windows'); request('report.' .. ext:upper(), 'C:/Users/you/Desktop')
+      eq(#actions, 0); eq(#scps(), 0)
+    end)
+  end
+  check('allowed Desktop subfolder and cancel default', function()
+    reset('windows'); request('report.txt', 'C:/Users/you/Desktop/sub')
+    eq(#actions, 1); eq(actions[1].arg.choices[1].id, 'no')
+    assert(actions[1].arg.description:find('program on the host', 1, true))
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(#scps(), 1)
+  end)
+  check('configured roots and roundtrip list setting', function()
+    reset('windows', { DL_FOLDERS = { 'E:\\Reports' } })
+    handlers['window-config-reloaded'](window, pane); eq(#toasts, 0)
+    request('report.txt', 'E:/Reports/sub')
+    eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'yes'); eq(#scps(), 1)
+    local values = dofile('C:\\Users\\you\\.wezterm.local.lua'); eq(values.DL_FOLDERS[1], 'E:\\Reports')
+  end)
+  check('local list validation', function()
+    reset('windows', { DL_FOLDERS = 'E:\\Reports' }); handlers['window-config-reloaded'](window, pane)
+    assert(toasts[1]:find('DL_FOLDERS must be a list', 1, true))
+    request('report.txt', 'E:/Reports'); eq(#actions, 0)
+  end)
+  check('list survives settings save during config update', function()
+    reset('windows', { DL_FOLDERS = { 'E:\\Reports', 'D:\\Photos' } })
+    os.remove('C:\\Users\\you\\.wezterm.local.lua'); update()
+    eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'yes')
+    local values = dofile('C:\\Users\\you\\.wezterm.local.lua')
+    eq(values.DL_FOLDERS[1], 'E:\\Reports'); eq(values.DL_FOLDERS[2], 'D:\\Photos')
+  end)
+  check('OneDrive known-folder Desktop', function()
+    reset('windows'); known_paths.Desktop = 'C:\\Users\\you\\OneDrive\\Desktop'
+    request('report.txt', 'C:/Users/you/OneDrive/Desktop/sub'); eq(#actions, 1)
+    actions[1].arg.action.callback(window, pane, 'yes'); eq(#scps(), 1)
+  end)
+  check('8.3 laptop temp path is accepted and cleaned', function()
+    reset('windows'); temp_path = 'C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dl.tmp'
+    request('report.txt'); eq(#scps(), 1); eq(scps()[1][#scps()[1]], temp_path)
+    assert(not io.open(temp_path, 'rb'), 'temp file leaked')
+  end)
+  check('temporary reservation in destination, same-volume move', function()
+    reset('windows'); request('report.txt')
+    local reserve
+    for _, a in ipairs(calls) do
+      if a[#a]:find('[IO.FileMode]::CreateNew', 1, true) then reserve = a[#a] end
+    end
+    assert(reserve and reserve:find('C:\\Users\\you\\Downloads', 1, true))
+    assert(reserve:find('[Guid]::NewGuid()', 1, true))
+  end)
+  check('fresh window wrappers share one question queue', function()
+    reset('windows')
+    local a, b = setmetatable({}, { __index = window }), setmetatable({}, { __index = window })
+    request('a.txt', 'C:/Users/you/Desktop', a); request('b.txt', 'C:/Users/you/Desktop', b, '123456abcdee')
+    eq(#actions, 1); actions[1].arg.action.callback(a, pane, 'yes'); eq(#actions, 2)
+    actions[2].arg.action.callback(b, pane, 'yes'); eq(#scps(), 2)
+  end)
+  check('plain download bypasses unanswered question', function()
+    reset('windows'); request('a.txt', 'C:/Users/you/Desktop'); request('b.txt')
+    eq(#actions, 1); eq(#scps(), 1)
+  end)
+  check('replaced overlay discards pending entries and stale answers', function()
+    reset('windows'); request('a.txt', 'C:/Users/you/Desktop'); request('b.txt', 'C:/Users/you/Desktop', nil, '123456abcdee')
+    local callback = actions[1].arg.action.callback
+    callback(window, pane, nil); eq(#actions, 1); eq(#scps(), 0); assert(#toasts >= 2)
+    callback(window, pane, 'yes'); eq(#scps(), 0)
+    request('c.txt', 'C:/Users/you/Desktop'); eq(#actions, 2)
+  end)
+  check('canonical DL_DEST fetches directly', function()
+    reset('windows', { DL_DEST = 'D:/Incoming/' }); canonical_paths['D:\\Incoming\\'] = 'D:\\Incoming'
+    request('report.txt', 'd:/INCOMING'); eq(#actions, 0); eq(#scps(), 1)
+  end)
+  check('OneDrive attributes do not equal junctions', function()
+    reset('windows'); request('report.txt')
+    local script
+    for _, a in ipairs(calls) do if a[#a]:find('$path = ', 1, true) then script = a[#a] end end
+    assert(script:find('.LinkType', 1, true) and script:find('Junction', 1, true) and script:find('SymbolicLink', 1, true))
+    assert(not script:find('if ($parent.Attributes -band', 1, true))
+  end)
+  for _, name in ipairs { 'NUL .txt', 'COM1 .log', 'COM0', 'LPT0.txt', 'CONIN$', 'CONOUT$', 'COM¹', 'NUL   ' } do
+    check('device refusal ' .. name, function()
+      reset('windows'); event('up_request', '123456abcdef\nC:/x/' .. name .. '\ndev:/tmp/')
+      eq(#actions, 0); assert(toasts[1]:find('Unsafe', 1, true), toasts[1])
+    end)
+  end
+  for _, name in ipairs { 'Report~1.docx', 'Backup~2020\\a.txt' } do
+    check('ordinary tilde-digit name ' .. name, function()
+      reset('windows'); local path = 'C:\\x\\' .. name
+      local f = assert(io.open(path, 'wb')); f:write('file'); f:close()
+      event('up_request', '123456abcdef\n' .. path .. '\ndev:/tmp/'); eq(#actions, 1); os.remove(path)
+    end)
+  end
+  check('folder error toast is one line', function()
+    reset('windows'); folder_failure = 'Access denied\r\nAt line:1 char:22\r\n+ CategoryInfo: error'
+    request('report.txt'); eq(toasts[1], 'Access denied')
+    assert(calls[#calls][#calls[#calls]]:find('.Exception.Message', 1, true))
+  end)
+  check('failed fetch cleans reserved temporary file', function()
+    reset('windows'); die_on_operation = 'scp'; request('report.txt')
+    assert(not io.open(temp_path, 'rb'), 'temp file leaked')
+  end)
+  check('failed move cleans reserved temporary file', function()
+    reset('windows'); move_failure = 'Move denied'; request('report.txt')
+    assert(not io.open(temp_path, 'rb'), 'temp file leaked'); assert(toasts[1]:find('Move denied', 1, true))
+  end)
+  assert(#failures == 0, 'review regression failures: ' .. table.concat(failures, ', '))
+  return
 end
 
 for _, r in ipairs { 'windows', 'wsl' } do
@@ -193,7 +347,7 @@ for _, r in ipairs { 'windows', 'wsl' } do
     end)
   end
   for _, dest in ipairs { 'C:\\Users\\you\\Desktop', 'C:/Users/you/Desktop',
-    '/C:/Users/you/Desktop', 'file:///C:/Users/you/My%20files' } do
+    '/C:/Users/you/Desktop', 'file:///C:/Users/you/Desktop/My%20files' } do
     check('download consent ' .. r .. ' ' .. dest, function()
       reset(r); event('dl_fetch', '123456abcdef/report.txt\n' .. dest)
       eq(#actions, 1); eq(actions[1].name, 'InputSelector')
@@ -219,7 +373,7 @@ for _, r in ipairs { 'windows', 'wsl' } do
     local t = transport_calls(); eq(t[#t][#t[#t] - 1], 'dev:.cache/dl/123456abcdee/other.txt')
   end)
   for _, dest in ipairs { '\\\\server\\share', '\\\\?\\C:\\Users\\you', 'C:/a/../Windows',
-    'C:/a:stream', 'file:///C:/bad%0Afolder', 'C:/trailing.', 'C:/PROGRA~1', 'file:///C:/bad%GGfolder' } do
+    'C:/a:stream', 'file:///C:/bad%0Afolder', 'C:/trailing.', 'file:///C:/bad%GGfolder' } do
     check('refuse download path ' .. r .. ' ' .. dest, function()
       reset(r); event('dl_fetch', '123456abcdef/report.txt\n' .. dest)
       eq(#actions, 0)

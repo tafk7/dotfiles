@@ -207,8 +207,14 @@ yo <command>              # print output and copy it to the clipboard
 - **Downloads:** `dl FILE... [WINDIR]` on the host saves files to your Windows
   Downloads folder through WezTerm. A last Windows-shaped argument selects a
   different folder: `dl a.pdf b.csv 'C:\Users\you\Desktop'`. WezTerm asks
-  before writing outside Downloads, and refuses system/startup folders,
-  junctions/symlinks, and network/device paths. It fetches with scp from the tab's
+  before writing outside Downloads (or your `DL_DEST`). The other destination
+  must be in your laptop's Desktop, Documents, Pictures, Videos or Music,
+  including subfolders and OneDrive redirects, or in a folder you list under
+  `DL_FOLDERS` in [your local settings](docs/customization.md#wezterm-download-folders).
+  Outside Downloads it refuses dot names, executable/script files and PowerShell
+  profile folders. System/startup folders, junctions/symlinks, mount points,
+  drive roots and network/device paths are always refused.
+  It fetches with scp from the tab's
   SSH host (so plain `ssh <host>` must log in without a prompt, as for
   Ctrl+Alt+V). A relative name not found in the current directory is looked up
   in `DL_PATH` (colon-separated; set it in `~/.shell.env`, e.g.
@@ -231,8 +237,12 @@ yo <command>              # print output and copy it to the clipboard
   Put the destination last; `--to` is unsupported.
   Drop files or folders into the configured WezTerm to preserve spaces and
   backslashes as Bash arguments, or single-quote manually pasted paths.
-  The config uses global POSIX drop quoting for remote Bash; local PowerShell
-  panes need PowerShell quoting when a path contains shell metacharacters.
+  The config uses global POSIX drop quoting for remote Bash. Every Windows
+  path dropped into a local PowerShell or cmd tab is affected: backslashes
+  are doubled, and names with `$` or backticks can use adjacent quoted chunks.
+  Those shells read this differently; paste or type native paths with their
+  own quoting there. File-URL and `/C:/` forms are converted to native paths
+  in the printed scp fallback commands.
 - **Passwords:** `gen16` prints a random 16-character password with at least
   one digit and one special character.
 - **WSL:** adds `pbcopy`/`pbpaste`, `cdwin`, and `open`. To use a Windows SSH

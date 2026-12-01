@@ -3,6 +3,7 @@ import base64
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -182,6 +183,39 @@ class Transfers(unittest.TestCase):
         rc, requests, error = self.upload("C:/a.txt", laptop="ssh")
         self.assertEqual(rc, 0, error)
         self.assertEqual(len(requests), 1)
+
+    def test_download_validates_the_whole_batch(self):
+        for bad in ["missing", "home", "C:UsersyouDesktop"]:
+            with self.subTest(bad=bad):
+                result = self.run_dl("a", bad)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(values(result.stdout, "dl_fetch"), [])
+
+    def test_stripped_windows_backslashes_have_quote_guidance(self):
+        rc, requests, error = self.upload("C:Usersyoufile.txt")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("quote", error)
+        self.assertIn("drop", error)
+        self.assertNotIn("bare up", error)
+
+    def test_missing_upload_directory_has_a_directory_error(self):
+        rc, requests, error = self.upload("C:/a", "D:/b", "missing/")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("no such directory", error)
+
+    def test_scp_fallback_converts_parser_only_windows_forms(self):
+        for src in ["/C:/My files/a.txt", "file:///C:/My%20files/a.txt"]:
+            with self.subTest(src=src):
+                rc, requests, error = self.upload(src, laptop=False)
+                self.assertEqual(rc, 0, error)
+                command = error.split("scp ", 1)[1].strip()
+                self.assertEqual(shlex.split(command)[0], "C:/My files/a.txt")
+        result = self.run_dl("a", "file:///C:/My%20files")
+        self.assertEqual(result.returncode, 0)
+        command = result.stderr.decode().split("scp ", 1)[1].strip()
+        self.assertEqual(shlex.split(command)[-1], "C:/My files")
 
     def test_control_characters_never_enter_requests(self):
         for args in [("C:/a\nb",), ("C:/a", "dest\nname"), ("C:/a", "D:/b\n")]:

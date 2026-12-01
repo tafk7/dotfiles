@@ -19,6 +19,7 @@ end
 local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local config, handlers, actions, toasts, calls, watches, argv, downloaded
 local window = {
+  window_id = function() return 7 end,
   toast_notification = function(_, _, msg) table.insert(toasts, msg) end,
   perform_action = function(_, action) table.insert(actions, action) end,
 }
@@ -49,7 +50,10 @@ local function reset(local_text, old)
       table.insert(calls, a)
       if a[1] == 'powershell.exe' then
         local script = a[#a]
-        if script:find('GetTempFileName', 1, true) then return true, 'C:\\Temp\\dl.tmp\r\n', '' end
+        if script:find('GetFolderPath', 1, true) then
+          return true, 'Downloads\tC:\\Users\\you\\Downloads\r\nDesktop\tC:\\Users\\you\\Desktop\r\nDocuments\tC:\\Users\\you\\Documents\r\n', ''
+        end
+        if script:find('GetTempFileName', 1, true) or script:find('[IO.FileMode]::CreateNew', 1, true) then return true, 'C:\\Temp\\dl.tmp\r\n', '' end
         if script:find('[IO.File]::Move', 1, true) then return true, 'D:\\Incoming\\report.txt\r\n', '' end
         if script:find('$path = ', 1, true) then return true, assert(script:match("%$path = '([^']*)'")) .. '\r\n', '' end
         return true, '2026-11-30 09:10:11\r\n', ''
@@ -204,13 +208,13 @@ for _, route in ipairs { 'windows', 'wsl' } do
   press(); eq(actions[1].name, 'SpawnCommandInNewTab'); eq(actions[1].arg.domain, 'DefaultDomain')
   eq(table.concat(actions[1].arg.args, '|'), command)
   event('dl_fetch', '123456abcdef/report.txt')
-  eq(actions[#actions].name, 'InputSelector'); choose('yes')
+  eq(#actions, 1) -- DL_DEST is the user's default download folder; no question.
   local scp = calls[#calls - 1]
   eq(scp[#scp - 1], 'myhost:.cache/dl/123456abcdef/report.txt')
   eq(scp[#scp], route == 'wsl' and '/drives/c/Temp/dl.tmp' or 'C:\\Temp\\dl.tmp')
   assert(calls[#calls][#calls[#calls]]:find("$dir = 'D:\\Incoming'", 1, true))
   argv = { 'ssh.exe', 'dev' }; event('dl_fetch', '123456abcdef/report.txt')
-  choose('yes'); scp = calls[#calls - 1]
+  scp = calls[#calls - 1]
   eq(scp[#scp - 1], 'dev:.cache/dl/123456abcdef/report.txt')
 end
 reset("return { SSH_ROUTE = 'wsl', MAIN_HOST = 'dev' }")

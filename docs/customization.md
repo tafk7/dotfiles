@@ -327,6 +327,47 @@ That block pins the default key. A second account on the same host needs a
 [profile](#git-profiles), not another block: GitHub takes the first key it
 accepts as the account, whatever the repository.
 
+## WezTerm download folders
+
+`DL_DEST` is your default download folder; nil uses Windows' Downloads known
+folder. Plain `dl` saves there without a question. A supplied destination in
+that folder also saves directly. Other destinations must be within your
+Desktop, Documents, Pictures, Videos or Music known folders, or inside a root
+you add to `DL_FOLDERS`. Windows resolves the known folders on the laptop,
+so a Desktop or Documents folder redirected into OneDrive counts.
+
+For example, your `%USERPROFILE%\.wezterm.local.lua` can include:
+
+```lua
+return {
+  DL_DEST = 'D:\\Downloads',
+  DL_FOLDERS = { 'D:\\Reports', 'E:\\Photos' },
+}
+```
+
+`DL_FOLDERS` is a list of existing full Windows drive paths. An empty list
+adds no roots. Entries grant permission to ask about saving inside those
+folders and their subfolders; they do not remove the question or file checks.
+Set this list yourself on the laptop. Any program on the host can request a
+save through terminal output, so the question starts with Cancel and names
+the requested destination and file. Multiple files get separate questions;
+plain downloads continue while a question waits. Esc or replacement by
+another selector discards all pending download questions in that window and
+reports which files were not saved.
+
+Everywhere outside Downloads/`DL_DEST`, `dl` refuses any path component or
+file name starting with `.`, the Documents `WindowsPowerShell` and `PowerShell`
+profile trees, and executable/script extensions (case-insensitive):
+`.lua .ps1 .psm1 .psd1 .bat .cmd .com .exe .dll .scr .lnk .url .vbs .vbe
+.js .jse .wsf .wsh .hta .msi .msp .reg .cpl`. Trailing dots/spaces do not
+bypass these checks. System/startup folders, drive roots, junctions,
+symbolic links, mount points, and network/device paths are refused even in
+configured roots. OneDrive placeholders are allowed; they are not junctions.
+
+Downloads reserve a unique temporary file in the destination and rename it
+without replacing an existing name. Normal success or failure removes that
+temporary file; a killed WezTerm may leave a `wezterm-dl-*.tmp` file there.
+
 ## WezTerm SSH through WSL
 
 Copy `configs/wezterm.lua` unchanged to `%USERPROFILE%\.wezterm.lua`.
@@ -340,6 +381,7 @@ return {
   MAIN_HOST = 'dev', -- your SSH alias, used by the menu, Ctrl+Alt+T and fallback
   DL_DEST = nil, -- nil: Windows Downloads folder
   UP_SOURCE = nil, -- nil: Windows Downloads folder
+  DL_FOLDERS = {}, -- additional folders where dl may ask to save documents
 }
 ```
 

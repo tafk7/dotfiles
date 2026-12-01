@@ -18,7 +18,7 @@ config.quote_dropped_files = 'Posix'
 -- It returns a table; see docs/customization.md. Defaults need no local file:
 -- Windows SSH, WSL's default distribution, no main host, and Downloads for dl/up.
 -- Table fields also keep older updaters from rewriting this downloaded copy.
-local SETTING_NAMES = { 'SSH_ROUTE', 'SSH_WSL_DISTRO', 'MAIN_HOST', 'DL_DEST', 'UP_SOURCE' }
+local SETTING_NAMES = { 'SSH_ROUTE', 'SSH_WSL_DISTRO', 'MAIN_HOST', 'DL_DEST', 'UP_SOURCE', 'DL_FOLDERS' }
 local defaults = { SSH_ROUTE = 'windows' }
 local local_path = os.getenv('USERPROFILE') and (os.getenv('USERPROFILE') .. '\\.wezterm.local.lua')
 local function file_exists(path)
@@ -29,6 +29,20 @@ local function file_exists(path)
 end
 
 local function field_error(name, value)
+  if name == 'DL_FOLDERS' then
+    if value == nil then return end
+    if type(value) ~= 'table' then return 'DL_FOLDERS must be a list of full Windows folder paths' end
+    local count = 0
+    for key, path in pairs(value) do
+      count = count + 1
+      if type(key) ~= 'number' or key < 1 or key % 1 ~= 0 or type(path) ~= 'string'
+        or not path:match('^%a:[/\\]') or path:find('%c') then
+        return 'DL_FOLDERS must be a list of full Windows folder paths'
+      end
+    end
+    if count ~= #value then return 'DL_FOLDERS must be a list without gaps' end
+    return
+  end
   if value ~= nil and (type(value) ~= 'string' or value == '' or value:find('[\r\n%z]')) then
     return name .. ' must be a nonempty string or nil'
   end
@@ -136,7 +150,7 @@ for _, name in ipairs(SETTING_NAMES) do
 end
 -- Combined declarations deliberately resist an old updater's line rewrite.
 local SSH_ROUTE, SSH_WSL_DISTRO, MAIN_HOST = settings.SSH_ROUTE, settings.SSH_WSL_DISTRO, settings.MAIN_HOST
-local DL_DEST, UP_SOURCE = settings.DL_DEST, settings.UP_SOURCE
+local DL_DEST, UP_SOURCE, DL_FOLDERS = settings.DL_DEST, settings.UP_SOURCE, settings.DL_FOLDERS
 
 -- Metadata is only read when a question will display it, never on config
 -- load. The user checks the date because an old backup may be stale.
@@ -155,11 +169,20 @@ local function legacy_question_details()
   return details
 end
 
+local function setting_literal(value)
+  if value == nil then return 'nil' end
+  if type(value) == 'table' then
+    local items = {}; for _, entry in ipairs(value) do table.insert(items, string.format('%q', entry)) end
+    return '{ ' .. table.concat(items, ', ') .. ' }'
+  end
+  return string.format('%q', value)
+end
+
 local function settings_text(values)
   local lines = { 'return {' }
   for _, name in ipairs(SETTING_NAMES) do
     local value = values[name]
-    table.insert(lines, '  ' .. name .. ' = ' .. (value == nil and 'nil' or string.format('%q', value)) .. ',')
+    table.insert(lines, '  ' .. name .. ' = ' .. setting_literal(value) .. ',')
   end
   table.insert(lines, '}')
   return table.concat(lines, '\n') .. '\n'
@@ -186,7 +209,7 @@ local function confirm_settings(window, pane, description, yes, no, values, deta
   if values then
     for _, name in ipairs(SETTING_NAMES) do
       local value = values[name]
-      add(name .. ' = ' .. (value == nil and 'nil' or string.format('%q', value)))
+      add(name .. ' = ' .. setting_literal(value))
     end
   end
   local show
@@ -258,7 +281,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '2ee5dff66ce2'
+local CONFIG_REVISION = '47a6d3d3edc1'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -827,10 +850,11 @@ local function windows_local_path(src)
   if p:find('%c') or p:sub(3):find('[:*?"<>|]') then return nil, 'Invalid Windows path: ' .. src end
   p = p:gsub('\\+', '\\')
   for seg in p:sub(4):gmatch('[^\\]+') do
-    local stem = seg:match('^[^.]+') or seg
-    if seg == '.' or seg == '..' or seg:find('[%. ]$') or seg:match('~%d') or
+    local stem = (seg:match('^[^.]+') or seg):gsub(' +$', ''):upper()
+    stem = stem:gsub('¹', '1'):gsub('²', '2'):gsub('³', '3')
+    if seg == '.' or seg == '..' or seg:find('[%. ]$') or
       stem:upper():match('^CON$') or stem:upper():match('^PRN$') or stem:upper():match('^AUX$') or
-      stem:upper():match('^NUL$') or stem:upper():match('^COM[1-9]$') or stem:upper():match('^LPT[1-9]$') then
+      stem == 'NUL' or stem == 'CONIN$' or stem == 'CONOUT$' or stem:match('^COM[0-9]$') or stem:match('^LPT[0-9]$') then
       return nil, 'Unsafe Windows path component: ' .. src
     end
   end
@@ -838,23 +862,38 @@ local function windows_local_path(src)
 end
 
 local function ps_literal(value) return "'" .. value:gsub("'", "''") .. "'" end
+local function plain_error(text) return (text or ''):match('[^\r\n]+') or 'Windows operation failed' end
 local function powershell(script)
-  local ok, out, err = wezterm.run_child_process {
+  local ran, ok, out, err = pcall(wezterm.run_child_process, {
     'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; " .. script,
-  }
-  return ok, (out or ''):gsub('[\r\n]+$', ''), err
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; try { " .. script
+      .. ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
+  })
+  if not ran then return false, '', plain_error(ok) end
+  return ok, (out or ''):gsub('[\r\n]+$', ''), plain_error(err)
 end
 
--- Resolve an existing directory on the laptop. Reject junctions/symlinks in
--- every ancestor, so a harmless-looking directory cannot lead into Windows.
+-- Resolve real folder names (including 8.3 aliases) on the laptop. Reject
+-- junctions/symlinks and mount points, while accepting OneDrive placeholders.
 local function download_directory(src)
   local path, why = windows_local_path(src)
   if not path then return nil, why end
   local ok, out, err = powershell('$path = ' .. ps_literal(path) .. '; ' .. [=[
 $item = Get-Item -Force -LiteralPath $path;
 if (!$item.PSIsContainer) { throw 'The destination is not a directory' };
-$path = $item.FullName.TrimEnd('\');
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class DownloadPath {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern uint GetLongPathName(string path, StringBuilder result, uint size);
+}
+'@
+$buffer = New-Object Text.StringBuilder 32768;
+if (![DownloadPath]::GetLongPathName($item.FullName, $buffer, $buffer.Capacity)) { throw 'Could not resolve the destination folder' };
+$path = $buffer.ToString().TrimEnd('\');
+$item = Get-Item -Force -LiteralPath $path;
 $blocked = @($env:WINDIR, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData);
 foreach ($base in $blocked) {
   if ($base) {
@@ -865,12 +904,13 @@ foreach ($base in $blocked) {
     }
   }
 };
-if ($path -match '(?i)^[A-Z]:$|^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)|\\(Startup|System Volume Information|\$Recycle\.Bin)(\\|$)') {
+if ($path -match '(?i)^[A-Z]:$') { throw 'Drive roots are refused' };
+if ($path -match '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)|\\(Startup|System Volume Information|\$Recycle\.Bin)(\\|$)') {
   throw 'System and startup folders are refused'
 };
 $parent = $item;
 while ($parent) {
-  if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse-point folders are refused' };
+  if ($parent.LinkType -in 'Junction','SymbolicLink','MountPoint') { throw 'Junction, symbolic-link and mount-point folders are refused' };
   $parent = $parent.Parent
 };
 $path
@@ -879,6 +919,61 @@ $path
   local canonical, invalid = windows_local_path(out)
   if not canonical then return nil, invalid end
   return canonical
+end
+
+-- These roots come from the laptop, including OneDrive known-folder moves.
+local function download_known_folders()
+  local ok, out, err = powershell([=[
+$shell = New-Object -ComObject Shell.Application;
+$downloads = $shell.Namespace('shell:Downloads').Self.Path;
+if ($downloads) { "Downloads`t$downloads" };
+foreach ($entry in @(@('Desktop','DesktopDirectory'), @('Documents','MyDocuments'),
+                    @('Pictures','MyPictures'), @('Videos','MyVideos'), @('Music','MyMusic'))) {
+  $folder = [Environment]::GetFolderPath($entry[1]);
+  if ($folder) { $entry[0] + "`t" + $folder }
+}
+]=])
+  if not ok then return nil, err end
+  local folders = {}
+  for label, path in out:gmatch('([^\r\n\t]+)\t([^\r\n]+)') do
+    local valid = windows_local_path(path)
+    if not valid then return nil, 'Invalid Windows known folder' end
+    folders[label] = valid
+  end
+  return folders
+end
+
+local function within(path, root)
+  path, root = path:lower():gsub('\\+$', ''), root:lower():gsub('\\+$', '')
+  return path == root or path:sub(1, #root + 1) == root .. '\\'
+end
+
+local ACTIVE_EXTENSIONS = {}
+for ext in ('lua ps1 psm1 psd1 bat cmd com exe dll scr lnk url vbs vbe js jse wsf wsh hta msi msp reg cpl'):gmatch('%S+') do
+  ACTIVE_EXTENSIONS[ext] = true
+end
+local function document_save_allowed(dest, name, folders)
+  local allowed = false
+  for _, label in ipairs { 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music' } do
+    if folders[label] then
+      folders[label] = download_directory(folders[label])
+      if folders[label] and within(dest, folders[label]) then allowed = true end
+    end
+  end
+  for _, root in ipairs(DL_FOLDERS or {}) do
+    local canonical = download_directory(root)
+    if canonical and within(dest, canonical) then allowed = true end
+  end
+  if not allowed then return nil, 'The destination is outside the allowed document folders' end
+  for part in (dest .. '\\' .. name):gmatch('[^\\]+') do
+    if part:sub(1, 1) == '.' then return nil, 'Dot names are refused outside Downloads' end
+  end
+  if folders.Documents and (within(dest, folders.Documents .. '\\WindowsPowerShell') or within(dest, folders.Documents .. '\\PowerShell')) then
+    return nil, 'PowerShell profile folders are refused'
+  end
+  local ext = name:gsub('[%. ]+$', ''):match('%.([^.]+)$')
+  if ext and ACTIVE_EXTENSIONS[ext:lower()] then return nil, 'Executable and script files are refused outside Downloads' end
+  return true
 end
 
 local function staged_name(value)
@@ -893,44 +988,64 @@ local function scp_staged(host, staged, dest)
   return host_scp(host .. ':' .. DL_REMOTE_DIR .. '/' .. staged, dest)
 end
 
--- Several dl files can arrive before the first selector is answered. Keep
--- one question per window visible until it is answered, then show the next.
+-- Questions are keyed by the stable window id, not the per-event userdata.
+-- Default-folder downloads bypass questions. Esc/overlay replacement drops
+-- queued questions and invalidates their callbacks, rather than replacing a
+-- new upload/picker question with a stale download question.
 local download_queues = {}
 local function download_staged(window, pane, value)
   local staged_value, requested = (value or ''):match('^([^\n]+)\n([^\n]+)$')
   if not staged_value then staged_value = value end
   local staged, name = staged_name(staged_value)
-  if not staged then
-    return
-  end
+  if not staged then return end
+  local function say(msg) window:toast_notification('dl', plain_error(msg), nil, 8000) end
   local host, refused = tool_host(window, pane)
   if refused then return end
-  if not host then
-    return window:toast_notification('dl', 'No SSH host for this tab (set MAIN_HOST).', nil, 5000)
-  end
+  if not host then return say('No SSH host for this tab (set MAIN_HOST).') end
   if not host_ready(window, host) then return end
-  local function say(msg) window:toast_notification('dl', msg, nil, 8000) end
-  local downloads = os.getenv('USERPROFILE') .. '\\Downloads'
-  local dest, why = download_directory(requested or DL_DEST or downloads)
+  local folders, why
+  if not DL_DEST then
+    folders, why = download_known_folders()
+    if not folders then return say(why) end
+    if not folders.Downloads then return say('Could not resolve the Downloads folder') end
+  end
+  local default
+  default, why = download_directory(DL_DEST or folders.Downloads)
+  if not default then return say(why) end
+  local dest = default
+  if requested then dest, why = download_directory(requested) end
   if not dest then return say(why) end
   local target, invalid = windows_local_path(dest .. '\\' .. name)
   if not target then return say(invalid) end
-  local queue = download_queues[window] or {}
-  download_queues[window] = queue
-  local function complete()
-    table.remove(queue, 1)
-    if queue[1] then queue[1]() else download_queues[window] = nil end
+  local direct = within(dest, default)
+  if not direct then
+    if not folders then
+      folders, why = download_known_folders()
+      if not folders then return say(why) end
+    end
+    local allowed
+    allowed, why = document_save_allowed(dest, name, folders)
+    if not allowed then return say(why) end
   end
-  local function finish(msg) say(msg); complete() end
-  local function fetch()
-    if not host_ready(window, host) then return complete() end
-    -- scp only writes a fresh temporary file. File.Move never replaces the
-    -- final name, even if another download claims it while this one runs.
-    local ok, temp, err = powershell('[IO.Path]::GetTempFileName()')
-    if not ok then return finish(err) end
-    temp, why = windows_local_path(temp)
-    if not temp then return finish(why) end
-    ok, _, err = scp_staged(host, staged, temp)
+
+  local function fetch(done)
+    if not host_ready(window, host) then return done() end
+    -- Reserve a GUID name with CreateNew in the destination, so scp cannot
+    -- collide with another download and File.Move is a same-volume rename.
+    -- The laptop created this path; it is not checked as host input.
+    local ok, temp, err = powershell('$dir = ' .. ps_literal(dest) .. '; ' .. [=[
+while ($true) {
+  $temp = Join-Path $dir ('wezterm-dl-' + [Guid]::NewGuid().ToString('N') + '.tmp');
+  try { $file = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
+  catch { if ([IO.File]::Exists($temp)) { continue } else { throw } };
+  try { $file.Dispose(); $temp; break }
+  catch { [IO.File]::Delete($temp); throw }
+}
+]=])
+    if not ok then say(err); return done() end
+    local ran, out
+    ran, ok, out, err = pcall(scp_staged, host, staged, temp)
+    if not ran then err, ok = ok, false end
     local saved
     if ok then
       ok, saved, err = powershell('$temp = ' .. ps_literal(temp) .. '; $dir = ' .. ps_literal(dest)
@@ -947,27 +1062,45 @@ while ($true) {
 ]=])
     end
     os.remove(temp)
-    if ok then finish('Saved ' .. saved)
-    elseif host_ready(window, host) then finish('Download from ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''))
-    else complete() end
+    if ok then say('Saved ' .. saved)
+    elseif host_ready(window, host) then say('Download failed: ' .. plain_error(err)) end
+    done()
   end
-  local show
-  show = function()
-    if dest:lower() == downloads:lower() then return fetch() end
+  if direct then return fetch(function() end) end
+
+  local key = window:window_id()
+  local queue = download_queues[key] or {}
+  download_queues[key] = queue
+  local job = { name = name, dest = dest, generation = 0 }
+  local function current() return download_queues[key] == queue and queue[1] == job end
+  local function complete()
+    if not current() then return end
+    table.remove(queue, 1)
+    if queue[1] then queue[1].show() else download_queues[key] = nil end
+  end
+  job.show = function()
+    job.generation = job.generation + 1
+    local generation = job.generation
     window:perform_action(act.InputSelector {
-      title = 'Download from ' .. host, description = 'Save outside Downloads? Review the destination below.',
+      title = 'Download from ' .. host,
+      description = 'A program on the host asked to save this file here. Save it?',
       choices = {
-        { id = 'yes', label = 'Save it' }, { id = 'no', label = 'Cancel' },
+        { id = 'no', label = 'Cancel' }, { id = 'yes', label = 'Save it' },
         { id = 'path', label = dest }, { id = 'file', label = name },
       },
       action = wezterm.action_callback(function(_, _, answer)
-        if answer == 'path' or answer == 'file' then return show() end
-        if answer == 'yes' then fetch() else finish('Download cancelled') end
+        if not current() or job.generation ~= generation then return end
+        if answer == 'path' or answer == 'file' then return job.show() end
+        if answer == nil then
+          download_queues[key] = nil
+          for _, pending in ipairs(queue) do say('Not saved: ' .. pending.name .. ' to ' .. pending.dest) end
+        elseif answer == 'yes' then fetch(complete)
+        else say('Not saved: ' .. name .. ' to ' .. dest); complete() end
       end),
     }, pane)
   end
-  table.insert(queue, show)
-  if #queue == 1 then show() end
+  table.insert(queue, job)
+  if #queue == 1 then job.show() end
 end
 
 -- Replacing this file with the SSH host's configs/wezterm.lua: from the
