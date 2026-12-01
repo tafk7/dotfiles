@@ -10,6 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
 OTHER = "b" * 40
+GIT_CONTEXT = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+               'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX')
 
 
 class MathlibTests(unittest.TestCase):
@@ -27,6 +29,8 @@ class MathlibTests(unittest.TestCase):
 import os,sys
 from pathlib import Path
 a=sys.argv[1:]
+if os.environ.get('CHECK_GIT_ENV')=='git':
+    assert not any(key in os.environ for key in os.environ['GIT_CONTEXT_KEYS'].split())
 with open(os.environ['CALLS'],'a') as f: f.write('git '+repr(a)+'\\n')
 if a[0]=='ls-remote':
     if 'missing' in a[-1]: sys.exit(0)
@@ -45,6 +49,8 @@ import os,sys,time
 from pathlib import Path
 a=sys.argv[1:]
 assert 'ELAN_TOOLCHAIN' not in os.environ
+if os.environ.get('CHECK_GIT_ENV')=='lake':
+    assert not any(key in os.environ for key in os.environ['GIT_CONTEXT_KEYS'].split())
 with open(os.environ['CALLS'],'a') as f: f.write('lake '+repr(a)+'\\n')
 if os.environ.get('FAIL')==' '.join(a): sys.exit(1)
 if a==['exe','cache','get']:
@@ -76,7 +82,9 @@ else: sys.exit(2)
         for directory, _, files in os.walk(self.home):
             os.chmod(directory, 0o700)
             for name in files:
-                os.chmod(Path(directory) / name, 0o600)
+                path = Path(directory) / name
+                if not path.is_symlink():
+                    os.chmod(path, 0o600)
 
     def test_resolve_reuse_path_list_and_read_only(self):
         self.assertEqual(self.call("install", "release"), str(self.tree))
@@ -120,6 +128,63 @@ else: sys.exit(2)
 
     def test_abbreviated_commit_and_toolchain_override(self):
         self.assertEqual(self.call("install", COMMIT[:8], ELAN_TOOLCHAIN="unrelated"), str(self.tree))
+
+    def test_git_context_is_cleared_for_git_and_lake(self):
+        context = {key: str(self.home / 'unrelated') for key in GIT_CONTEXT}
+        for command in ('git', 'lake'):
+            with self.subTest(command=command):
+                self.call('install', 'release', CHECK_GIT_ENV=command,
+                          GIT_CONTEXT_KEYS=' '.join(GIT_CONTEXT), **context)
+                self.call('remove', COMMIT)
+
+    def test_real_git_preserves_inherited_repository(self):
+        # Rewrite the upstream URL to a tiny local repository: real Git, no network.
+        (self.bin / 'git').unlink()
+        (self.bin / 'git').symlink_to('/usr/bin/git')
+        self.env = {key: value for key, value in self.env.items() if not key.startswith('GIT_')}
+        self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=str(self.home / 'gitconfig'),
+                        GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@example.invalid',
+                        GIT_COMMITTER_NAME='Test', GIT_COMMITTER_EMAIL='test@example.invalid')
+
+        def real_git(*args, cwd=None):
+            return subprocess.check_output(['/usr/bin/git', *args], env=self.env, cwd=cwd,
+                                           text=True, stderr=subprocess.PIPE).strip()
+
+        source = self.home / 'source'
+        victim = self.home / 'unrelated'
+        for repo, filename, content in ((source, 'lean-toolchain', 'leanprover/lean4:v0.0.0\n'),
+                                        (victim, 'keep', 'existing work\n')):
+            real_git('init', '--quiet', '--initial-branch=main', str(repo))
+            (repo / filename).write_text(content)
+            real_git('add', '.', cwd=repo)
+            real_git('commit', '--quiet', '-m', 'Initial fixture', cwd=repo)
+        commit = real_git('rev-parse', 'HEAD', cwd=source)
+        real_git('tag', 'release', cwd=source)
+        self.env.update(GIT_CONFIG_COUNT='2', GIT_CONFIG_KEY_0=f'url.{source}.insteadOf',
+                        GIT_CONFIG_VALUE_0='https://github.com/leanprover-community/mathlib4.git',
+                        GIT_CONFIG_KEY_1='protocol.file.allow', GIT_CONFIG_VALUE_1='always')
+        (self.bin / 'lake').write_text('''#!/usr/bin/python3
+import os,subprocess,sys
+from pathlib import Path
+assert not any(key in os.environ for key in os.environ['GIT_CONTEXT_KEYS'].split())
+assert Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip())==Path.cwd()
+if sys.argv[1:]==['exe','cache','get']:
+    p=Path('.lake/build/lib/lean/Mathlib.olean'); p.parent.mkdir(parents=True); p.write_text('cached')
+elif sys.argv[1:]==['env','lean','--stdin']: assert sys.stdin.read()=='import Mathlib\\n'
+''')
+
+        def snapshot():
+            return {str(path.relative_to(victim)): path.read_bytes()
+                    for path in victim.rglob('*') if path.is_file()}
+
+        before = snapshot()
+        context = dict(GIT_DIR=str(victim / '.git'), GIT_WORK_TREE=str(victim),
+                       GIT_INDEX_FILE=str(victim / '.git/index'))
+        tree = self.tree.parent / commit
+        self.assertEqual(self.call('install', 'release', GIT_CONTEXT_KEYS=' '.join(GIT_CONTEXT),
+                                   **context), str(tree))
+        self.assertTrue((tree / '.git').is_dir())
+        self.assertEqual(snapshot(), before)
 
     def test_revisions_coexist(self):
         self.call("install", COMMIT)

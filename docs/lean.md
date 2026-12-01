@@ -80,7 +80,9 @@ package «<package-name>»
 require mathlib from "<absolute-path-to-installed-mathlib-commit>"
 ```
 
-Use the same `lean-toolchain` as the installed Mathlib tree. Commit the
+Use the same `lean-toolchain` as the installed Mathlib tree. Match dependency
+revisions to Mathlib's `lake-manifest.json`; incompatible revisions can make
+Lake try to rebuild the shared tree, which is read-only by design. Commit the
 project's configuration using a path convention each machine can reproduce;
 replace the placeholders for that machine. Each project/session keeps its own
 writable package and build outputs while requiring the shared Mathlib by path.

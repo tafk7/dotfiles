@@ -14,10 +14,18 @@ import tempfile
 REPOSITORY = "https://github.com/leanprover-community/mathlib4.git"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MARKER = ".lean-mathlib-complete"
+GIT_CONTEXT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def command_environment():
+    # Hooks and Git aliases can export the caller's repository. Lake runs Git
+    # too; both commands must discover their repository from the build's cwd.
+    return {name: value for name, value in os.environ.items() if name not in GIT_CONTEXT}
 
 
 def git(*args, cwd=None):
-    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=cwd, env=command_environment(), text=True).strip()
 
 
 def resolve(revision):
@@ -106,7 +114,7 @@ def install(root, commit):
             for command, content in ((["lake", "exe", "cache", "get"], None),
                                      (["lake", "build", "Mathlib"], None),
                                      (["lake", "env", "lean", "--stdin"], "import Mathlib\n")):
-                environment = dict(os.environ)
+                environment = command_environment()
                 environment.pop("ELAN_TOOLCHAIN", None)
                 subprocess.run(command, cwd=staged, env=environment, input=content, text=True,
                                stdout=sys.stderr, check=True)
