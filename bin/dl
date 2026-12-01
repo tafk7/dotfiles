@@ -72,21 +72,27 @@ ps_quote() { local value="${1//\'/\'\'}"; printf "'%s'" "$value"; }
 
 # scp needs a native drive/UNC path, not the terminal's file-URL forms.
 native_windows_path() {
-    python3 - "$1" <<'PY'
-import re
-import sys
-from urllib.parse import unquote
-path = sys.argv[1]
-if path.startswith('file:///'):
-    if re.search(r'%(?![0-9A-Fa-f]{2})', path):
-        raise SystemExit('dl: invalid file URL')
-    path = unquote(path[8:], errors='strict')
-elif re.match(r'^/[A-Za-z]:/', path):
-    path = path[1:]
-if any(ord(char) < 32 or ord(char) == 127 for char in path):
-    raise SystemExit('dl: the Windows path has a control character')
-print(path.replace('\\', '/'))
-PY
+    local path="$1" decoded="" hex char
+    if [[ "$path" == file:///* ]]; then
+        path="${path#file:///}"
+        while [[ "$path" == *%* ]]; do
+            decoded+="${path%%\%*}"
+            path="${path#*%}"
+            hex="${path:0:2}"
+            [[ "$hex" =~ ^[[:xdigit:]]{2}$ ]] || die "invalid file URL: $1"
+            [[ "$hex" != 00 ]] || die "the Windows path has a control character"
+            # Only a validated hex byte reaches %b; no input is interpreted
+            # as a printf format or another escape sequence.
+            printf -v char '%b' "\\x$hex"
+            decoded+="$char"
+            path="${path:2}"
+        done
+        path="$decoded$path"
+    elif [[ "$path" =~ ^/[A-Za-z]:/ ]]; then
+        path="${path:1}"
+    fi
+    [[ "$path" != *[[:cntrl:]]* ]] || die "the Windows path has a control character"
+    printf '%s\n' "${path//\\//}"
 }
 
 # The file a FILE argument names: as given if absolute or found from here,

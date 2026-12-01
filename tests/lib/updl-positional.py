@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -216,6 +217,18 @@ class Transfers(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         command = result.stderr.decode().split("scp ", 1)[1].strip()
         self.assertEqual(shlex.split(command)[-1], "C:/My files")
+
+    def test_fallback_requires_no_python_on_the_shell_only_install(self):
+        tools = self.work / "tools"
+        tools.mkdir()
+        for name in ["dirname", "readlink", "hostname"]:
+            (tools / name).symlink_to(shutil.which(name))
+        env = dict(self.env, PATH=str(tools))
+        env.pop("TERM_PROGRAM", None)
+        result = subprocess.run(["/usr/bin/setsid", "-w", ROOT / "bin/up", "file:///C:/My%20files/a.txt"],
+                                cwd=self.work, env=env, capture_output=True, timeout=4)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn("C:/My files/a.txt", result.stderr.decode())
 
     def test_control_characters_never_enter_requests(self):
         for args in [("C:/a\nb",), ("C:/a", "dest\nname"), ("C:/a", "D:/b\n")]:
