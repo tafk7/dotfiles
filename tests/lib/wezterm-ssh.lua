@@ -222,6 +222,12 @@ if os.getenv('WEZTERM_TRANSFER_ROUND3') == '1' then
       assert(count > 1 and count < 10)
     end)
   end
+  check('upload picker cancel first', function()
+    reset('windows'); event('up_request', '123456abcdef\n\ndev:/tmp/')
+    eq(actions[1].arg.choices[1].label, 'Cancel')
+    actions[1].arg.action.callback(window, pane, actions[1].arg.choices[1].id)
+    eq(status_payloads[1], 'cancel'); eq(#scps(), 1)
+  end)
   check('up confirmation cancel first', function()
     reset('windows'); event('up_request', '123456abcdef\n\ndev:/tmp/')
     -- Named paths show a confirmation; the picker is separately consented.

@@ -301,7 +301,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '5cc360fdb5ce'
+local CONFIG_REVISION = '656a506efb49'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -1458,13 +1458,14 @@ local function upload_requested(window, pane, value)
     if #choices == 0 then
       return fail('No files in ' .. dir .. '.')
     end
+    table.insert(choices, 1, { id = 'cancel:', label = 'Cancel' })
     return input_selector(window, pane, {
       title = 'Upload to ' .. dest,
       description = 'Pick a file from ' .. dir .. ' to send to ' .. dest .. '. Esc cancels.',
       fuzzy = true,
       choices = choices,
     }, function(picked)
-      if picked then send(dir .. '\\' .. picked) else cancel() end
+      if picked and picked ~= 'cancel:' then send(dir .. '\\' .. picked) else cancel() end
     end, cancel)
   end
 
