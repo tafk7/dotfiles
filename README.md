@@ -213,10 +213,13 @@ yo <command>              # print output and copy it to the clipboard
   including subfolders and OneDrive redirects, or in a folder you list under
   `DL_FOLDERS` in [your local settings](docs/customization.md#wezterm-download-folders).
   Update the laptop's WezTerm config first, then the matching host scripts.
-  A mismatched forwarded config revision warns you to update via the palette
-  or `dl --wezterm`; config updates use the single-file protocol older copies
-  understand. Each multi-file download to another folder gets one question
-  for the batch; large saves run in bounded chunks.
+  `dl` and `up` warn when the laptop config differs from the host's and point
+  to the palette or `dl --wezterm`. Inside tmux they check its live session
+  value, falling back to the pane's value. Config updates use the single-file
+  protocol older copies understand. Each multi-file download to another folder
+  gets one question for the batch; large saves run in bounded chunks. Batches above three files
+  show one saved-count toast; smaller batches report each file. A partial
+  failure names the failed file and counts any files left unattempted.
   Opening another transfer or settings question cancels the unanswered one;
   an upload cancellation returns to the host immediately. Plain downloads
   continue while a question waits.

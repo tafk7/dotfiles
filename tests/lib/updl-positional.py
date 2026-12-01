@@ -214,11 +214,44 @@ class Transfers(unittest.TestCase):
                 for command, text in [("dl", result.stderr.decode()), ("up", error)]:
                     with self.subTest(command=command):
                         if laptop_revision != revision:
-                            self.assertIn("WezTerm config is older", text)
+                            self.assertIn("WezTerm config differs from this host's", text)
                             self.assertIn("dl --wezterm", text)
                             self.assertIn("palette", text)
                         else:
-                            self.assertNotIn("WezTerm config is older", text)
+                            self.assertNotIn("WezTerm config differs", text)
+
+    def test_tmux_revision_prefers_live_value_and_falls_back_to_pane(self):
+        revision = re.search(r"local CONFIG_REVISION = '([0-9a-f]+)'", (ROOT / "configs/wezterm.lua").read_text())[1]
+        tools = self.work / "tmux-tools"
+        tools.mkdir()
+        stub = tools / "tmux"
+        stub.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$TMUX_CALLS"\n'
+                        'printf "%s\\n" "$TMUX_TEST_VALUE"\nexit "$TMUX_TEST_STATUS"\n')
+        stub.chmod(0o755)
+        self.env.update(PATH=f"{tools}:{self.env['PATH']}", TMUX="test-session",
+                        TMUX_CALLS=str(self.work / "tmux-calls"))
+        (self.work / "tmux-calls").write_text("")
+        for pane, live, status, warning in [
+                ("stale-pane", f"LC_TAFK_WEZTERM={revision}", "0", False),
+                (revision, "LC_TAFK_WEZTERM=newer-laptop", "0", True),
+                ("", "LC_TAFK_WEZTERM=newer-laptop", "0", True),
+                ("stale-pane", "-LC_TAFK_WEZTERM", "0", True),
+                ("stale-pane", "", "0", True),
+                ("stale-pane", "", "1", True),
+                (revision, "", "1", False),
+                (revision, "LC_TAFK_WEZTERM=", "0", False)]:
+            with self.subTest(pane=pane, live=live, status=status):
+                self.env.update(LC_TAFK_WEZTERM=pane, TMUX_TEST_VALUE=live, TMUX_TEST_STATUS=status)
+                result = self.run_dl("a", "b")
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                rc, requests, error = self.upload("C:/a.txt")
+                self.assertEqual(rc, 0, error)
+                self.assertEqual(len(requests), 1)
+                for text in [result.stderr.decode(), error]:
+                    self.assertEqual("WezTerm config differs" in text, warning, text)
+                    self.assertNotIn("config is older", text)
+        self.assertEqual((self.work / "tmux-calls").read_text().splitlines(),
+                         ["show-environment LC_TAFK_WEZTERM"] * 16)
 
     def test_stripped_download_destination_message(self):
         result = self.run_dl("a", "C:UsersyouDesktop")

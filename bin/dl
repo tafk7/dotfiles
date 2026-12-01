@@ -51,17 +51,22 @@ usage() { sed -n '2,15s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
 # A forwarded revision lets us catch a laptop that cannot understand the
 # current transfer protocol. Keep the config-update path independent of it.
-warn_old_config() {
-    [[ -n "${LC_TAFK_WEZTERM:-}" ]] || return 0
-    local line revision=""
+warn_config_difference() {
+    local line revision="" laptop_revision="${LC_TAFK_WEZTERM:-}"
+    # Attach refreshes tmux's session environment; existing pane shells keep
+    # their old copy. A missing/removed live value falls back to that copy.
+    if [[ -n "${TMUX:-}" ]] && line="$(tmux show-environment LC_TAFK_WEZTERM 2>/dev/null)"; then
+        if [[ "$line" == LC_TAFK_WEZTERM=?* ]]; then laptop_revision="${line#*=}"; fi
+    fi
+    [[ -n "$laptop_revision" ]] || return 0
     while IFS= read -r line; do
         if [[ "$line" =~ ^local\ CONFIG_REVISION\ =\ \'([a-f0-9]+)\' ]]; then
             revision="${BASH_REMATCH[1]}"
             break
         fi
     done < "$SCRIPT_DIR/../configs/wezterm.lua"
-    if [[ -n "$revision" && "$LC_TAFK_WEZTERM" != "$revision" ]]; then
-        echo "${1:-dl}: the laptop's WezTerm config is older; update it first with the palette or dl --wezterm" >&2
+    if [[ -n "$revision" && "$laptop_revision" != "$revision" ]]; then
+        echo "${1:-dl}: the laptop's WezTerm config differs from this host's ($laptop_revision vs $revision); update it first with the palette or dl --wezterm" >&2
     fi
 }
 
@@ -270,7 +275,7 @@ upload() {
         done
         return
     fi
-    warn_old_config up
+    warn_config_difference up
     for src in "${sources[@]}"; do upload_one "$src" "$dir" "$name"; done
 }
 
@@ -313,7 +318,7 @@ if windows_path "${files[-1]}"; then
     unset 'files[-1]'
 fi
 (( ${#files[@]} > 0 )) || die "at least one host file is required before the Windows destination"
-warn_old_config dl
+warn_config_difference dl
 resolved_files=() staged_files=()
 for arg in "${files[@]}"; do
     file="$(resolve "$arg")"

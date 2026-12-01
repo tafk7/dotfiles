@@ -2,6 +2,12 @@ local function main()
 local source_file = assert(io.open(arg[1], 'rb'))
 local source = source_file:read('*a')
 source_file:close()
+-- Instrument only the length helper, retaining its original behavior. This
+-- counts both calls and bytes measured, independently of wall-clock timing.
+if os.getenv('WEZTERM_TRANSFER_ROUND4') == '1' then
+  source = source:gsub('local function powershell_length%(script%)',
+    'local function powershell_length(script) wezterm._measure_download_command(script);', 1)
+end
 local original_getenv = os.getenv
 local wslenv = 'KEEP/p'
 os.getenv = function(name)
@@ -18,6 +24,7 @@ local download_mock = dofile(arg[0]:gsub('wezterm%-ssh.lua$', 'wezterm-download-
 local folder_failure, move_failure, fail_file
 local temp_path, canonical_paths, known_paths, status_payloads
 local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
+local measurements, measured_bytes
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
   window_id = function() return 7 end,
@@ -38,6 +45,7 @@ local function reset(selected, overrides, distro)
   folder_failure, move_failure, fail_file = nil, nil, nil
   temp_path, canonical_paths, known_paths, status_payloads = 'C:\\Temp\\dl.tmp', {}, {}, {}
   foreground, procs, lookups = nil, {}, 0
+  measurements, measured_bytes = 0, 0
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
   resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
@@ -48,6 +56,9 @@ local function reset(selected, overrides, distro)
     config_builder = function() return {} end,
     add_to_config_reload_watch_list = function() end,
     column_width = function(text) return vim.fn.strdisplaywidth(text) end,
+    _measure_download_command = function(script)
+      measurements = measurements + 1; measured_bytes = measured_bytes + #script
+    end,
     action = setmetatable({}, { __index = function(_, name)
       return setmetatable({ name = name }, { __call = function(_, a) return { name = name, arg = a } end })
     end }),
@@ -182,6 +193,115 @@ local function transport_calls()
   return result
 end
 
+if os.getenv('WEZTERM_TRANSFER_ROUND4') == '1' then
+  local failures = {}
+  local function check(label, fn)
+    local ok, why = pcall(fn)
+    print(label .. ': ' .. (ok and 'PASS' or ('FAIL: ' .. tostring(why))))
+    if not ok then table.insert(failures, label) end
+  end
+  local function batch(count, dest)
+    local rows = { 'batch', dest or '' }
+    for index = 1, count do table.insert(rows, ('123456abcdef/%04d-abcdefghijklmnopqrstuv.txt'):format(index)) end
+    event('dl_fetch', table.concat(rows, '\n'))
+    if dest and dest ~= '' then eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'yes') end
+  end
+  local function scp_count()
+    local count = 0; for _, call in ipairs(calls) do if executable(call) == 'scp' then count = count + 1 end end
+    return count
+  end
+  -- Filled from the actual f3a114b commands. Every entry is a chunk's last
+  -- source index; sequential argv checks below also establish identical content.
+  local cases = {
+    { label = 'plain', route = 'windows', boundaries = { 212,440,668,896,1124,1352,1580,1808,2036,2264,2492,2720,2948,3000 } },
+    { label = 'Desktop', route = 'windows', dest = 'C:/Users/you/Desktop', boundaries = { 228,456,684,912,1140,1368,1596,1824,2052,2280,2508,2736,2964,3000 } },
+    { label = 'WSL Desktop', route = 'wsl', dest = 'C:/Users/you/Desktop', boundaries = { 224,448,672,896,1120,1344,1568,1792,2016,2240,2464,2688,2912,3000 } },
+    { label = 'Unicode DL_DEST', route = 'windows', overrides = { DL_DEST = 'D:/résumé' }, boundaries = { 212,440,668,896,1124,1352,1580,1808,2036,2264,2492,2720,2948,3000 } },
+  }
+  for _, case in ipairs(cases) do
+    check('3000 files identical chunks and bounded measurement ' .. case.label, function()
+      argv = case.route == 'wsl' and { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' } or { 'ssh.exe', 'dev' }
+      reset(case.route, case.overrides)
+      local start = os.clock(); batch(3000, case.dest)
+      print(('3000-file Lua/mock CPU time %s: %.3fs'):format(case.label, os.clock() - start))
+      eq(scp_count(), 3000)
+      local boundaries, index, commands = {}, 0, 0
+      for _, call in ipairs(calls) do
+        if executable(call) == 'scp' then
+          index = index + 1
+          eq(call[#call - 1], ('dev:.cache/dl/123456abcdef/%04d-abcdefghijklmnopqrstuv.txt'):format(index))
+        elseif executable(call) == 'powershell.exe' then
+          if index > 0 then table.insert(boundaries, index) end
+          commands = commands + 1
+          local length = #call - 1
+          for _, value in ipairs(call) do length = length + #value:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1') + 2 end
+          assert(length <= 24000, 'oversized command: ' .. length)
+        end
+      end
+      table.insert(boundaries, index)
+      print('boundaries ' .. case.label .. ': ' .. table.concat(boundaries, ','))
+      eq(table.concat(boundaries, ','), table.concat(case.boundaries, ','))
+      print('measurements ' .. case.label .. ': ' .. measurements .. ' calls, ' .. measured_bytes .. ' bytes, ' .. commands .. ' commands')
+      assert(measurements <= commands + 1, 're-measured a growing script: ' .. measurements)
+      assert(measured_bytes <= (commands + 1) * 24000, 'too many measured bytes: ' .. measured_bytes)
+    end)
+  end
+  argv = { 'ssh.exe', 'dev' }
+  for _, count in ipairs { 1, 2, 3, 4, 1000 } do
+    check('saved toast count for ' .. count .. ' files', function()
+      reset('windows'); batch(count)
+      eq(scp_count(), count); eq(#toasts, count <= 3 and count or 1)
+      if count > 3 then eq(toasts[1], 'Saved ' .. count .. ' files to C:\\Users\\you\\Downloads') end
+    end)
+  end
+  for _, count in ipairs { 1, 2, 3, 4, 1000 } do
+    check('partial failure wording and saved summary for ' .. count .. ' files', function()
+      reset('windows')
+      -- Single-file failure leaves zero; the other batches fail on file two.
+      fail_file = ('%04d-abcdefghijklmnopqrstuv.txt'):format(count == 1 and 1 or 2)
+      batch(count)
+      eq(scp_count(), count == 1 and 1 or 2)
+      eq(#toasts, count == 1 and 1 or 2)
+      if count > 3 then eq(toasts[1], 'Saved 1 file to C:\\Users\\you\\Downloads') end
+      local text = toasts[#toasts]; assert(text:find(fail_file, 1, true), text)
+      local remaining = count == 1 and 0 or count - 2
+      if remaining == 0 then assert(not text:find('not attempted', 1, true), text)
+      else assert(text:find(remaining .. (remaining == 1 and ' file' or ' files') .. ' not attempted.', 1, true), text) end
+    end)
+  end
+  check('document batch has one canonical-folder summary', function()
+    reset('windows'); batch(4, 'C:/Users/you/Desktop')
+    eq(#toasts, 1); eq(toasts[1], 'Saved 4 files to C:\\Users\\you\\Desktop')
+  end)
+  check('large batch with no successful saves reports zero once', function()
+    reset('windows'); fail_file = '0001-abcdefghijklmnopqrstuv.txt'; batch(4)
+    eq(#toasts, 2); eq(toasts[1], 'Saved 0 files to C:\\Users\\you\\Downloads')
+    assert(toasts[2]:find('3 files not attempted.', 1, true))
+  end)
+  check('failure before last chunk uses singular skipped count', function()
+    reset('windows')
+    local original_run = package.loaded.wezterm.run_child_process
+    local chunks = 0
+    package.loaded.wezterm.run_child_process = function(call)
+      if executable(call) == 'powershell.exe' then
+        chunks = chunks + 1
+        if chunks == 2 then return false, '', 'Destination unavailable' end
+      end
+      return original_run(call)
+    end
+    batch(213)
+    assert(toasts[#toasts]:find('1 file not attempted.', 1, true), toasts[#toasts])
+    eq(#toasts, 2); eq(toasts[1], 'Saved 212 files to C:\\Users\\you\\Downloads')
+  end)
+  check('later-chunk failure summarizes all earlier saves once', function()
+    reset('windows'); fail_file = '0700-abcdefghijklmnopqrstuv.txt'; batch(1000)
+    eq(scp_count(), 700); eq(#toasts, 2)
+    eq(toasts[1], 'Saved 699 files to C:\\Users\\you\\Downloads')
+    assert(toasts[2]:find(fail_file, 1, true)); assert(toasts[2]:find('300 files not attempted.', 1, true))
+  end)
+  assert(#failures == 0, table.concat(failures, '\n')); return
+end
+
 if os.getenv('WEZTERM_TRANSFER_ROUND3') == '1' then
   local failures = {}
   local function check(label, fn)
@@ -213,7 +333,8 @@ if os.getenv('WEZTERM_TRANSFER_ROUND3') == '1' then
       local seen = {}; for _, call in ipairs(scps()) do seen[call[#call - 1]] = true end
       eq(#scps(), 1000)
       local saved = 0; for _, toast in ipairs(toasts) do if toast:find('Saved ', 1, true) then saved = saved + 1 end end
-      eq(saved, 1000)
+      eq(saved, 1)
+      assert(toasts[1]:find('Saved 1000 files to ', 1, true), toasts[1])
       for index = 1, 1000 do assert(seen[('dev:.cache/dl/123456abcdef/%04d-abcdefghijklmnopqrstuv.txt'):format(index)]) end
       local count = 0
       for _, call in ipairs(calls) do if executable(call) == 'powershell.exe' then

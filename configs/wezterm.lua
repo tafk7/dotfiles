@@ -301,7 +301,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '656a506efb49'
+local CONFIG_REVISION = '49b789df60d5'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -1156,29 +1156,45 @@ for ($index = 0; $index -lt $staged.Count; $index++) {
 }
 ]=]
   end
-  local function run_chunk(first, dest, approved)
-    local chunk_staged, chunk_names, command, last = {}, {}, nil, first - 1
-    for index = first, #names do
-      table.insert(chunk_staged, staged[index]); table.insert(chunk_names, names[index])
-      local candidate = script(dest, approved, chunk_staged, chunk_names)
-      if powershell_length(candidate) > 24000 then
-        table.remove(chunk_staged); table.remove(chunk_names); break
-      end
-      command, last = candidate, index
+  local saved_count, saved_dir, summarized = 0, nil, false
+  local function file_count(count) return count .. (count == 1 and ' file' or ' files') end
+  local function summarize()
+    if #names > 3 and saved_dir and not summarized then
+      say('Saved ' .. file_count(saved_count) .. ' to ' .. saved_dir); summarized = true
     end
-    if not command then say('Download command is too long for ' .. names[first]); return end
-    if not host_ready(window, host) then return end
-    local ok, out, err = powershell(command)
+  end
+  local function not_attempted(count)
+    return count > 0 and ('; ' .. file_count(count) .. ' not attempted.') or ''
+  end
+  local function run_chunk(first, dest, approved)
+    local chunk_staged, chunk_names, last = {}, {}, first - 1
+    local length = powershell_length(script(dest, approved, {}, {}))
+    for index = first, #names do
+      -- The staging grammar excludes quotes/backslashes and non-ASCII. Each
+      -- entry adds its two single-quoted values and, after the first, commas.
+      local cost = #staged[index] + #names[index] + (index == first and 4 or 6)
+      if length + cost > 24000 then break end
+      table.insert(chunk_staged, staged[index]); table.insert(chunk_names, names[index])
+      length, last = length + cost, index
+    end
+    if last < first then summarize(); say('Download command is too long for ' .. names[first]); return end
+    if not host_ready(window, host) then summarize(); return end
+    local ok, out, err = powershell(script(dest, approved, chunk_staged, chunk_names))
+    saved_dir = out:match('DIRECT\t([^\r\n]+)') or saved_dir
     -- Successful earlier files remain saved when a later file fails.
-    for saved in out:gmatch('SAVED\t([^\r\n]+)') do say('Saved ' .. saved) end
+    for saved in out:gmatch('SAVED\t([^\r\n]+)') do
+      saved_count = saved_count + 1
+      if #names <= 3 then say('Saved ' .. saved) end
+    end
     if not ok then
+      summarize()
       if host_ready(window, host) then
         local failed = tonumber(out:match('FAILED\t(%d+)'))
         if failed then
           local index = first + failed
-          say('Download failed for ' .. names[index] .. ': ' .. err .. '; ' .. (#names - index) .. ' files not attempted.')
+          say('Download failed for ' .. names[index] .. ': ' .. err .. not_attempted(#names - index))
         elseif first > 1 then
-          say('Download failed before ' .. names[first] .. ': ' .. err .. '; ' .. (#names - first + 1) .. ' files not attempted.')
+          say('Download failed before ' .. names[first] .. ': ' .. err .. not_attempted(#names - first + 1))
         else say('Download failed: ' .. err) end
       end
       return
@@ -1192,6 +1208,7 @@ for ($index = 0; $index -lt $staged.Count; $index++) {
       if not result then return end
       first = result.last + 1
     end
+    summarize()
   end
   local result = run_chunk(1, requested, false)
   if not result then return end
