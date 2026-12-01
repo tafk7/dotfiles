@@ -350,6 +350,9 @@ create it. A broken file gives one toast and uses those defaults. Unknown
 keys give a warning naming them and any replacement name; valid settings
 still apply. Editing the local file reloads the config; after creating it for the first time,
 use “Reload configuration” in the command palette or restart WezTerm.
+To keep the defaults without a startup toast, create
+`%USERPROFILE%\.wezterm.local.lua` containing `return {}`. The missing-file
+toast is suppressed while a migration question is offered.
 
 `MAIN_HOST` is an alias in the selected SSH client's config. Ctrl+Alt+T opens
 a new tab logged in to it; the new-tab menu also has “SSH through WSL (dev)”

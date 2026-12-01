@@ -84,6 +84,22 @@ end
 -- pre-fix log shows the missing behavior for every affected promise.
 if os.getenv('WEZTERM_SETTINGS_REVIEW') == '1' then
   local cases = {
+    { 'date lookup only for a visible migration question', function()
+      reset(nil, old_copy('PASTE_FALLBACK_HOST')); eq(#calls, 0)
+      startup(); eq(#calls, 1); eq(calls[1][1], 'powershell.exe')
+      assert(labels(actions[1].arg):find('2026-11-30 09:10:11', 1, true))
+      choose('no'); calls = {}; reload(); eq(#calls, 0)
+      startup(); eq(#calls, 0); eq(#actions, 1)
+    end },
+    { 'migration question suppresses the missing-file toast', function()
+      reset(nil, old_copy('SSH_LAUNCH_HOST')); startup(); startup()
+      eq(#actions, 1); eq(#toasts, 0)
+      choose('no'); reload(); startup(); eq(#actions, 1); eq(#toasts, 1)
+    end },
+    { 'empty local table keeps defaults quietly', function()
+      reset('return {}'); startup(); reload(); startup()
+      eq(#toasts, 0); eq(#actions, 0); eq(#calls, 0); eq(#config.launch_menu, 1)
+    end },
     { 'F1: readable 80-column settings rows', function()
       local old = old_copy('PASTE_FALLBACK_HOST') .. 'local MAIN_HOST = nil\n'
       reset(nil, old); startup()

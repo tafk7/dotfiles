@@ -194,6 +194,7 @@ yo <command>              # print output and copy it to the clipboard
   (`dl --wezterm` asks first) and keeps the old one as `.bak`.
   Copy the config unchanged each time. Per-machine settings live outside
   dotfiles in `%USERPROFILE%\.wezterm.local.lua`, returning a Lua table.
+  Use `return {}` in that file to keep the defaults without a startup toast.
   Set `MAIN_HOST` there to add its SSH launch-menu entry and open its tab
   with Ctrl+Alt+T. It is also the fallback when the current tab's host cannot
   be read. On a password-login laptop, set `SSH_ROUTE = 'wsl'` there too;

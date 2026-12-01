@@ -120,16 +120,6 @@ local function read_legacy_settings(path)
       table.insert(details, 'Skipped ' .. name .. ' = ' .. string.format('%q', values[name]) .. '; MAIN_HOST uses ' .. string.format('%q', values.MAIN_HOST) .. '.')
     end
   end
-  -- Metadata is displayed, never used to pick settings: a hand copy and an
-  -- update can leave indistinguishable old-format backups. The user confirms.
-  local date = 'unavailable'
-  local ran, ok, out = pcall(wezterm.run_child_process, {
-    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference = 'Stop'; (Get-Item -LiteralPath '" .. path:gsub("'", "''")
-      .. "').LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')",
-  })
-  if ran and ok then date = (out or ''):match('%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d') or date end
-  table.insert(details, 1, 'Source: .wezterm.lua.bak; modified: ' .. date)
   return values, details
 end
 if local_path and not file_exists(local_path) then
@@ -142,6 +132,23 @@ end
 -- Combined declarations deliberately resist an old updater's line rewrite.
 local SSH_ROUTE, SSH_WSL_DISTRO, MAIN_HOST = settings.SSH_ROUTE, settings.SSH_WSL_DISTRO, settings.MAIN_HOST
 local DL_DEST, UP_SOURCE = settings.DL_DEST, settings.UP_SOURCE
+
+-- Metadata is only read when a question will display it, never on config
+-- load. The user checks the date because an old backup may be stale.
+local function legacy_question_details()
+  local details = {}
+  if not legacy_settings then return details end
+  for _, text in ipairs(legacy_details or {}) do table.insert(details, text) end
+  local path, date = wezterm.config_file .. '.bak', 'unavailable'
+  local ran, ok, out = pcall(wezterm.run_child_process, {
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference = 'Stop'; (Get-Item -LiteralPath '" .. path:gsub("'", "''")
+      .. "').LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')",
+  })
+  if ran and ok then date = (out or ''):match('%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d') or date end
+  table.insert(details, 1, 'Source: .wezterm.lua.bak; modified: ' .. date)
+  return details
+end
 
 local function settings_text(values)
   local lines = { 'return {' }
@@ -210,7 +217,10 @@ local function save_local_settings(values)
 end
 
 wezterm.on('window-config-reloaded', function(window, pane)
-  if local_path and not file_exists(local_path) and not wezterm.GLOBAL.local_settings_missing then
+  local missing = local_path and not file_exists(local_path)
+  local offer_migration = missing and legacy_settings and not wezterm.GLOBAL.local_settings_migration
+  if missing and not offer_migration and not wezterm.GLOBAL.local_settings_migration_pending
+    and not wezterm.GLOBAL.local_settings_missing then
     wezterm.GLOBAL.local_settings_missing = true
     window:toast_notification('WezTerm settings', local_path .. ' is missing. Use a palette config update, rename the old config to .wezterm.lua.bak before copying, or write the local settings file.', nil, 10000)
   end
@@ -222,11 +232,13 @@ wezterm.on('window-config-reloaded', function(window, pane)
     end
     if settings_error then return end
   else wezterm.GLOBAL.local_settings_error = nil end
-  if not legacy_settings or file_exists(local_path) or wezterm.GLOBAL.local_settings_migration then return end
+  if not offer_migration then return end
   wezterm.GLOBAL.local_settings_migration = true
+  wezterm.GLOBAL.local_settings_migration_pending = true
   confirm_settings(window, pane, 'Save these settings to .wezterm.local.lua?',
-    'Yes: save .wezterm.local.lua', 'No: keep using backup settings', settings, legacy_details,
+    'Yes: save .wezterm.local.lua', 'No: keep using backup settings', settings, legacy_question_details(),
     function(yes)
+      wezterm.GLOBAL.local_settings_migration_pending = nil
       if not yes then return end
       local err = save_local_settings(settings)
       if err then
@@ -241,7 +253,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '52680b2e2776'
+local CONFIG_REVISION = '883a99414d5b'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -911,7 +923,7 @@ local function install_config(window, pane, host, staged, ask)
   }
   if needs_local then
     table.insert(details, 'Save settings: ' .. (local_path or '.wezterm.local.lua'))
-    for _, text in ipairs(legacy_details or {}) do table.insert(details, text) end
+    for _, text in ipairs(legacy_question_details()) do table.insert(details, text) end
   else table.insert(details, 'Keep existing .wezterm.local.lua') end
   confirm_settings(window, pane,
     needs_local and 'Replace config and save settings? Review the rows below.' or 'Replace config? Review the rows below.',
