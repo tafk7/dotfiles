@@ -23,6 +23,10 @@ if [[ -x "$target/elan" ]]; then
     fi
     current="$("$target/elan" --version 2>/dev/null | version_token || true)"
     if [[ -n "$current" && "$current" != "$version" && "$(printf '%s\n%s\n' "$version" "$current" | sort -V | head -n1)" == "$version" ]]; then
+        if [[ "$owner" == dotfiles && "$FORCE" != true ]]; then
+            warn "elan $current is newer than the pin $version; kept"
+            exit 2
+        fi
         error "Refusing to downgrade elan $current to $version; keep the newer commands or review a newer pin"
         exit 1
     fi

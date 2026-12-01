@@ -93,14 +93,36 @@ for newer in "$major.$((minor + 10)).0" "$major.$minor.$((patch + 1))" "$((major
         before="$(fixture_snapshot "$HOME/.elan")"
         args=()
         [[ "${mode#*:}" != force ]] || args+=(--force)
-        if "$ROOT/installers/install-elan.sh" "${args[@]}" > "$TEST_ROOT/downgrade.log" 2>&1; then
-            fail "newer elan $newer was downgraded ($mode)"
+        status=0
+        "$ROOT/installers/install-elan.sh" "${args[@]}" > "$TEST_ROOT/downgrade.log" 2>&1 || status=$?
+        if [[ "$mode" == dotfiles:normal ]]; then
+            assert_eq "$status" 2 "owned newer elan skips a normal update"
+            grep -q "elan $newer is newer than the pin $version; kept" "$TEST_ROOT/downgrade.log" \
+                || fail "missing newer-version warning: $(<"$TEST_ROOT/downgrade.log")"
+        else
+            assert_eq "$status" 1 "forced downgrade is refused"
+            grep -q "Refusing to downgrade elan $newer to $version" "$TEST_ROOT/downgrade.log" \
+                || fail "missing downgrade refusal: $(<"$TEST_ROOT/downgrade.log")"
         fi
-        grep -q "Refusing to downgrade elan $newer to $version" "$TEST_ROOT/downgrade.log" \
-            || fail "missing downgrade refusal: $(<"$TEST_ROOT/downgrade.log")"
         assert_eq "$(fixture_snapshot "$HOME/.elan")" "$before" "downgrade refusal preserves elan"
         assert_eq "$(wc -l < "$ELAN_CALLS")" 2 "downgrade refusal never runs the installer"
     done
+done
+
+# A documented self-update must not turn normal setup/apply into failures.
+PROFILE[tier]=work
+profile_save
+before="$(fixture_snapshot "$HOME/.elan")"
+for operation in setup upgrade apply; do
+    case "$operation" in
+        setup) command=("$ROOT/setup.sh" --work --only elan) ;;
+        upgrade) command=("$ROOT/setup.sh" --work --only elan --upgrade) ;;
+        apply) command=("$ROOT/bin/dotfiles" apply --only elan) ;;
+    esac
+    "${command[@]}" > "$TEST_ROOT/self-update-$operation.log" 2>&1 \
+        || fail "$operation failed after elan self-update: $(<"$TEST_ROOT/self-update-$operation.log")"
+    assert_eq "$(fixture_snapshot "$HOME/.elan")" "$before" "$operation preserves newer elan"
+    assert_eq "$(wc -l < "$ELAN_CALLS")" 2 "$operation never runs a downgrade installer"
 done
 
 # An owned version off the pin converges. Failures before publication leave

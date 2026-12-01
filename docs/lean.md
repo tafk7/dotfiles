@@ -19,9 +19,10 @@ elan while preserving a lower-tier profile, use
 
 An existing elan is preserved until explicitly adopted. Adoption and later
 updates replace its commands while retaining `~/.elan/settings.toml` and all
-installed toolchains. Adoption and updates refuse to downgrade an elan newer
-than the pin, including with `--reinstall=elan`. Fresh installs select no default
-toolchain. Each project commits its own `lean-toolchain`; elan downloads it when `lean` or
+installed toolchains. Normal updates warn and keep an owned elan newer than
+the pin; explicit adoption or `--reinstall=elan` refuses to downgrade it.
+Fresh installs select no default toolchain. Each project commits its own
+`lean-toolchain`; elan downloads it when `lean` or
 `lake` first needs it. Dotfiles carries no project Lean version.
 
 ## Install a Mathlib build
@@ -93,8 +94,9 @@ Run Lake in the project, leaving the shared dependency read-only.
 Elan's installer version and both Linux archive checksums are in
 `versions.lock`. `dotfiles bump elan [VERSION]` updates those together through
 the usual release cool-down and GitHub digest checks. Apply the reviewed pin
-with `dotfiles apply --only elan`; `--upgrade` keeps this pinned component at
-the lock's version. An explicit `elan self update` bypasses that pin.
+with `dotfiles apply --only elan`; `--upgrade` uses the lock's version while
+preserving a newer installed elan. An explicit `elan self update` bypasses
+that pin; later setup/apply runs warn and keep the newer commands.
 
 Update Mathlib by installing another revision and changing the project's
 required path and `lean-toolchain` together. Old builds stay available for
