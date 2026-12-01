@@ -345,8 +345,10 @@ return {
 
 Local values override the config's defaults. Without this file the defaults
 are Windows SSH, WSL's default distribution, no main host, and Downloads for
-`dl` and `up`. A broken file gives one toast and uses those defaults. Editing
-the local file reloads the config; after creating it for the first time,
+`dl` and `up`. A missing file gives one toast per start explaining how to
+create it. A broken file gives one toast and uses those defaults. Unknown
+keys give a warning naming them and any replacement name; valid settings
+still apply. Editing the local file reloads the config; after creating it for the first time,
 use “Reload configuration” in the command palette or restart WezTerm.
 
 `MAIN_HOST` is an alias in the selected SSH client's config. Ctrl+Alt+T opens
@@ -355,17 +357,30 @@ or “SSH (dev)”, depending on the route. Tools use it as a fallback when the
 tab's host cannot be read. A readable tab keeps its own host. With
 `MAIN_HOST = nil`, the menu entry is omitted and the key asks you to set it.
 Ctrl+Shift+Enter continues to toggle fullscreen.
+WezTerm takes Ctrl+Alt+T, so Bash's M-C-t (transpose-words) no longer reaches
+the shell.
 
 Updates from “Update this WezTerm config from the tab's SSH host” or
 `dl --wezterm` install the host's config unchanged and keep the previous
 copy as `.wezterm.lua.bak`. If the local settings file is absent, an update
 shows the machine's settings and asks before saving them there. An update
 from an older config offers this migration on the first reload, reading its
-saved `.bak`: `PASTE_FALLBACK_HOST` becomes `MAIN_HOST`, or `SSH_LAUNCH_HOST`
-if the old fallback was unset. An existing `MAIN_HOST` takes precedence.
+saved `.bak` and showing its modification date. `PASTE_FALLBACK_HOST` becomes
+`MAIN_HOST`, or `SSH_LAUNCH_HOST` if the old fallback was unset. `MAIN_HOST`
+in the old copy takes precedence. Unreadable fields and a different old
+launch host that was skipped are named in the question; readable fields
+still migrate.
 Declining the migration keeps using the backup's settings until you create
 the local file or accept a later update. Existing local files are left intact,
 including broken ones; fix those in the local file itself.
+
+For the first move from inline settings, use the palette or `dl --wezterm`
+update so the old copy is saved. Before a hand copy, rename the old config
+to `%USERPROFILE%\.wezterm.lua.bak`, or write `.wezterm.local.lua` first.
+Copying over the old file cannot recover its settings; the missing-file toast
+explains the steps. Check the backup's date and values before accepting
+migration, since it may come from an earlier update. A new-format backup is
+not offered for migration.
 
 `windows` runs Windows' ssh and scp; tool logins need a key. Choose `wsl`
 on a laptop where you type a password for the tab: every tool then uses

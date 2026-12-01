@@ -41,6 +41,7 @@ local function reset(selected, overrides, distro)
     GLOBAL = {}, config_file = 'C:\\Temp\\.wezterm.lua',
     config_builder = function() return {} end,
     add_to_config_reload_watch_list = function() end,
+    column_width = function(text) return vim.fn.strdisplaywidth(text) end,
     action = setmetatable({}, { __index = function(_, name)
       return setmetatable({ name = name }, { __call = function(_, a) return { name = name, arg = a } end })
     end }),

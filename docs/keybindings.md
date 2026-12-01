@@ -36,6 +36,8 @@ the launch menu offers the same host. It also supplies the fallback for tools
 when the tab's host cannot be read. Ctrl+Shift+Enter is fullscreen. Copy
 `configs/wezterm.lua` unchanged when updating; machine settings stay in the
 local file.
+WezTerm takes Ctrl+Alt+T, so Bash's M-C-t (transpose-words) no longer reaches
+the shell.
 
 `bin/keymap` reads all five layers from this checkout and traces every chord
 through them to each pane program.

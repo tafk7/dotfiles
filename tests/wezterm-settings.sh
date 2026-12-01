@@ -8,4 +8,7 @@ TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 cd "$TEST_ROOT"
 "$NVIM_BIN" --headless --clean -l "$ROOT/tests/lib/wezterm-settings.lua" "$ROOT/configs/wezterm.lua"
+if [[ "${WEZTERM_SETTINGS_REVIEW:-0}" != 1 ]]; then
+  WEZTERM_SETTINGS_REVIEW=1 "$NVIM_BIN" --headless --clean -l "$ROOT/tests/lib/wezterm-settings.lua" "$ROOT/configs/wezterm.lua"
+fi
 echo 'wezterm-settings: ok'

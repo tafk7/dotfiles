@@ -23,28 +23,48 @@ local function file_exists(path)
   return code ~= 2 -- an unreadable file is still present; never replace it
 end
 
-local function validate_settings(values)
-  if type(values) ~= 'table' then error('must return a table') end
-  local result = {}
-  for _, name in ipairs(SETTING_NAMES) do
-    local value = values[name]
-    if value ~= nil and (type(value) ~= 'string' or value == '' or value:find('[\r\n%z]')) then
-      error(name .. ' must be a nonempty string or nil')
-    end
-    result[name] = value
+local function field_error(name, value)
+  if value ~= nil and (type(value) ~= 'string' or value == '' or value:find('[\r\n%z]')) then
+    return name .. ' must be a nonempty string or nil'
   end
-  if result.SSH_ROUTE and result.SSH_ROUTE ~= 'windows' and result.SSH_ROUTE ~= 'wsl' then
-    error("SSH_ROUTE must be 'windows' or 'wsl'")
+  if name == 'SSH_ROUTE' and value and value ~= 'windows' and value ~= 'wsl' then
+    return "SSH_ROUTE must be 'windows' or 'wsl'"
   end
-  return result
+  if name == 'MAIN_HOST' and value and value:sub(1, 1) == '-' then
+    return "MAIN_HOST must not start with '-' (an SSH option)"
+  end
 end
 
-local settings, settings_error, legacy_settings = {}, nil, nil
+local function validate_settings(values)
+  if type(values) ~= 'table' then error('must return a table', 0) end
+  local result, known, messages = {}, {}, {}
+  for _, name in ipairs(SETTING_NAMES) do known[name] = true end
+  local renamed = { PASTE_FALLBACK_HOST = 'MAIN_HOST', SSH_LAUNCH_HOST = 'MAIN_HOST', SSH_DISTRO = 'SSH_WSL_DISTRO' }
+  for name in pairs(values) do
+    if not known[name] then
+      local replacement = renamed[name] or (type(name) == 'string' and known[name:upper()] and name:upper())
+      table.insert(messages, 'Ignored ' .. tostring(name) .. (replacement and ('; use ' .. replacement) or ' (unknown setting)'))
+    end
+  end
+  table.sort(messages)
+  local invalid = false
+  for _, name in ipairs(SETTING_NAMES) do
+    local value = values[name]
+    local err = field_error(name, value)
+    if err then invalid = true; table.insert(messages, err) end
+    result[name] = value
+  end
+  if invalid then error(table.concat(messages, '; '), 0) end
+  return result, #messages > 0 and table.concat(messages, '; ') or nil
+end
+
+local settings, settings_error, settings_notice, legacy_settings, legacy_details = {}, nil, nil, nil, nil
 if local_path then
   wezterm.add_to_config_reload_watch_list(local_path)
   if file_exists(local_path) then
-    local ok, value = pcall(function() return validate_settings(dofile(local_path)) end)
-    if ok then settings = value else settings_error = tostring(value) end
+    local ok, value, notice = pcall(function() return validate_settings(dofile(local_path)) end)
+    if ok then settings, settings_notice = value, notice
+    else settings_error, settings_notice = true, tostring(value) end
   end
 end
 
@@ -54,10 +74,10 @@ local function read_legacy_settings(path)
   local f = path and io.open(path, 'rb')
   if not f then return nil end
   local text = f:read('a'); f:close()
-  if not text or not text:find('local MACHINE_SETTINGS', 1, true) then return nil end
-  local values = {}
+  if not text or not ('\n' .. text):match('\n%s*local%s+MACHINE_SETTINGS%s*=%s*{') then return nil end
+  local values, details, found = {}, {}, false
   local function literal(expression)
-    if not expression then return nil end
+    if not expression then return nil, false end
     expression = expression:gsub('^%s+', '')
     local quote, finish = expression:sub(1, 1), nil
     if quote == '\'' or quote == '"' then
@@ -69,27 +89,51 @@ local function read_legacy_settings(path)
         else i = i + 1 end
       end
     elseif expression:sub(1, 3) == 'nil' then finish = 3 end
-    if not finish then return nil end
+    if not finish then return nil, false end
     local tail = expression:sub(finish + 1):gsub('^%s+', '')
-    if tail ~= '' and tail:sub(1, 2) ~= '--' then return nil end
+    if tail ~= '' and tail:sub(1, 2) ~= '--' then return nil, false end
     local chunk = load('return ' .. expression:sub(1, finish), 'old machine setting', 't', {})
-    if not chunk then return nil end
+    if not chunk then return nil, false end
     local ok, value = pcall(chunk)
-    return ok and value or nil
+    return value, ok
   end
   local names = { 'SSH_ROUTE', 'SSH_WSL_DISTRO', 'MAIN_HOST', 'PASTE_FALLBACK_HOST', 'SSH_LAUNCH_HOST', 'DL_DEST', 'UP_SOURCE' }
   for _, name in ipairs(names) do
-    local expression = ('\n' .. text):match('\nlocal ' .. name .. ' = ([^\r\n]+)')
+    local expression = ('\n' .. text):match('\n%s*local%s+' .. name .. '%s*=%s*([^\r\n]+)')
     -- Lua's %q uses quoted strings; previous handwritten settings also used
     -- single quotes. Permit those literals or nil, with an optional comment.
-    values[name] = literal(expression)
+    if expression then
+      found = true
+      local value, ok = literal(expression)
+      local field = (name == 'PASTE_FALLBACK_HOST' or name == 'SSH_LAUNCH_HOST') and 'MAIN_HOST' or name
+      local err
+      if ok then err = field_error(field, value) else err = 'not a quoted string or nil' end
+      if err then
+        table.insert(details, 'Could not read ' .. name .. ': ' .. err .. '; set it in .wezterm.local.lua.')
+      else values[name] = value end
+    end
   end
+  if not found then return nil end
   values.MAIN_HOST = values.MAIN_HOST or values.PASTE_FALLBACK_HOST or values.SSH_LAUNCH_HOST
-  local ok, value = pcall(validate_settings, values)
-  return ok and value or nil
+  for _, name in ipairs { 'PASTE_FALLBACK_HOST', 'SSH_LAUNCH_HOST' } do
+    if values[name] and values[name] ~= values.MAIN_HOST then
+      table.insert(details, 'Skipped ' .. name .. ' = ' .. string.format('%q', values[name]) .. '; MAIN_HOST uses ' .. string.format('%q', values.MAIN_HOST) .. '.')
+    end
+  end
+  -- Metadata is displayed, never used to pick settings: a hand copy and an
+  -- update can leave indistinguishable old-format backups. The user confirms.
+  local date = 'unavailable'
+  local ran, ok, out = pcall(wezterm.run_child_process, {
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference = 'Stop'; (Get-Item -LiteralPath '" .. path:gsub("'", "''")
+      .. "').LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')",
+  })
+  if ran and ok then date = (out or ''):match('%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d') or date end
+  table.insert(details, 1, 'Source: .wezterm.lua.bak; modified: ' .. date)
+  return values, details
 end
 if local_path and not file_exists(local_path) then
-  legacy_settings = read_legacy_settings(wezterm.config_file and (wezterm.config_file .. '.bak'))
+  legacy_settings, legacy_details = read_legacy_settings(wezterm.config_file and (wezterm.config_file .. '.bak'))
   settings = legacy_settings or settings
 end
 for _, name in ipairs(SETTING_NAMES) do
@@ -107,6 +151,43 @@ local function settings_text(values)
   end
   table.insert(lines, '}')
   return table.concat(lines, '\n') .. '\n'
+end
+
+-- InputSelector renders the description as one truncated row. Give every
+-- setting its own visible row, wrapping long paths to the window's columns.
+local function confirm_settings(window, pane, description, yes, no, values, details, answer)
+  local columns = pane and pane.get_dimensions and pane:get_dimensions().cols or 80
+  local width = math.max(1, columns - 6)
+  local choices = { { id = 'yes', label = yes }, { id = 'no', label = no } }
+  local function add(text)
+    local row = ''
+    local function emit()
+      table.insert(choices, { id = 'detail:' .. #choices, label = row })
+    end
+    for char in text:gsub('[\r\n]', ' '):gmatch('.[\128-\191]*') do
+      if row ~= '' and wezterm.column_width(row .. char) > width then emit(); row = '' end
+      row = row .. char
+    end
+    if row ~= '' then emit() end
+  end
+  for _, text in ipairs(details or {}) do add(text) end
+  if values then
+    for _, name in ipairs(SETTING_NAMES) do
+      local value = values[name]
+      add(name .. ' = ' .. (value == nil and 'nil' or string.format('%q', value)))
+    end
+  end
+  local show
+  show = function()
+    window:perform_action(act.InputSelector {
+      title = 'WezTerm configuration', description = description, choices = choices,
+      action = wezterm.action_callback(function(_, _, id)
+        if id and id:match('^detail:') then return show() end
+        answer(id == 'yes')
+      end),
+    }, pane)
+  end
+  show()
 end
 
 -- Never overwrite a local file, even one that appeared while the user chose.
@@ -129,22 +210,24 @@ local function save_local_settings(values)
 end
 
 wezterm.on('window-config-reloaded', function(window, pane)
-  if settings_error then
-    if wezterm.GLOBAL.local_settings_error ~= settings_error then
-      wezterm.GLOBAL.local_settings_error = settings_error
-      window:toast_notification('WezTerm settings', local_path .. ': ' .. settings_error .. '; using defaults.', nil, 8000)
-    end
-    return
+  if local_path and not file_exists(local_path) and not wezterm.GLOBAL.local_settings_missing then
+    wezterm.GLOBAL.local_settings_missing = true
+    window:toast_notification('WezTerm settings', local_path .. ' is missing. Use a palette config update, rename the old config to .wezterm.lua.bak before copying, or write the local settings file.', nil, 10000)
   end
-  wezterm.GLOBAL.local_settings_error = nil
+  if settings_notice then
+    if wezterm.GLOBAL.local_settings_error ~= settings_notice then
+      wezterm.GLOBAL.local_settings_error = settings_notice
+      local message = settings_notice:find(local_path, 1, true) and settings_notice or (local_path .. ': ' .. settings_notice)
+      window:toast_notification('WezTerm settings', message .. (settings_error and '; using defaults.' or ''), nil, 8000)
+    end
+    if settings_error then return end
+  else wezterm.GLOBAL.local_settings_error = nil end
   if not legacy_settings or file_exists(local_path) or wezterm.GLOBAL.local_settings_migration then return end
   wezterm.GLOBAL.local_settings_migration = true
-  window:perform_action(act.InputSelector {
-    title = 'Keep this machine\'s WezTerm settings',
-    description = 'Save the old config\'s settings in ' .. local_path .. '?\n' .. settings_text(settings),
-    choices = { { id = 'yes', label = 'Save these settings' }, { id = 'no', label = 'Keep using the backup for now' } },
-    action = wezterm.action_callback(function(_, _, id)
-      if id ~= 'yes' then return end
+  confirm_settings(window, pane, 'Save these settings to .wezterm.local.lua?',
+    'Yes: save .wezterm.local.lua', 'No: keep using backup settings', settings, legacy_details,
+    function(yes)
+      if not yes then return end
       local err = save_local_settings(settings)
       if err then
         wezterm.GLOBAL.local_settings_migration = nil
@@ -152,14 +235,13 @@ wezterm.on('window-config-reloaded', function(window, pane)
       else
         window:perform_action(act.ReloadConfiguration, pane)
       end
-    end),
-  }, pane)
+    end)
 end)
 
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'cf34edcfbd4b'
+local CONFIG_REVISION = '52680b2e2776'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -822,18 +904,21 @@ local function install_config(window, pane, host, staged, ask)
   if not ask and not needs_local then
     return say(swap_config(new, revision))
   end
-  window:perform_action(act.InputSelector {
-    title = 'WezTerm config from ' .. host,
-    description = string.format(
-      '%s sent its WezTerm config (%s). Replace %s (%s) with it? The current copy is kept as .bak.',
-      host, revision, wezterm.config_file, CONFIG_REVISION
-    ) .. (needs_local and ('\nSave this machine\'s settings in ' .. (local_path or '.wezterm.local.lua') .. '?\n' .. settings_text(settings)) or ''),
-    choices = {
-      { id = 'yes', label = 'Replace it with ' .. host .. "'s (" .. revision .. ')' },
-      { id = 'no', label = 'Keep this one' },
-    },
-    action = wezterm.action_callback(function(_, _, id)
-      if id == 'yes' then
+  local details = {
+    'SSH host: ' .. host, 'Config: ' .. wezterm.config_file,
+    'Revisions: ' .. CONFIG_REVISION .. ' -> ' .. revision,
+    'Previous copy: .wezterm.lua.bak',
+  }
+  if needs_local then
+    table.insert(details, 'Save settings: ' .. (local_path or '.wezterm.local.lua'))
+    for _, text in ipairs(legacy_details or {}) do table.insert(details, text) end
+  else table.insert(details, 'Keep existing .wezterm.local.lua') end
+  confirm_settings(window, pane,
+    needs_local and 'Replace config and save settings? Review the rows below.' or 'Replace config? Review the rows below.',
+    needs_local and 'Yes: replace config and save .wezterm.local.lua' or 'Yes: replace config (keep .bak)',
+    'No: keep current config', needs_local and settings or nil, details,
+    function(yes)
+      if yes then
         local err = needs_local and save_local_settings(settings)
         if err then os.remove(new); return say(err) end
         say(swap_config(new, revision))
@@ -841,8 +926,7 @@ local function install_config(window, pane, host, staged, ask)
         os.remove(new)
         say('Kept the current config (' .. CONFIG_REVISION .. ').')
       end
-    end),
-  }, pane)
+    end)
 end
 
 -- `dl --wezterm` on the host: dl_config names the staged configs/wezterm.lua.

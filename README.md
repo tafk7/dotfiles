@@ -198,8 +198,11 @@ yo <command>              # print output and copy it to the clipboard
   with Ctrl+Alt+T. It is also the fallback when the current tab's host cannot
   be read. On a password-login laptop, set `SSH_ROUTE = 'wsl'` there too;
   see [laptop setup](docs/customization.md#wezterm-ssh-through-wsl).
-  Updating an old copy offers to move its settings into the local file;
-  later updates leave the local file intact.
+  For the first move from inline settings, use the palette or `dl --wezterm`
+  update. Before a hand copy, rename the old config to `.wezterm.lua.bak`,
+  or create the local settings file first. Migration shows the backup's
+  modification date and settings before saving. Later updates leave the
+  local file intact.
 - **Downloads:** `dl FILE...` on the host saves files to your Windows
   Downloads folder through WezTerm, which fetches them with scp from the tab's
   SSH host (so plain `ssh <host>` must log in without a prompt, as for
