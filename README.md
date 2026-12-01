@@ -205,6 +205,8 @@ yo <command>              # print output and copy it to the clipboard
   Windows home), `up 'C:\data\a.csv' sub/` (quote backslashes, or use `/`).
   Plain `up` picks from Downloads. DEST, here by default, is a directory or a
   new name; nothing is overwritten. Network paths are refused.
+- **Passwords:** `gen16` prints a random 16-character password with at least
+  one digit and one special character.
 - **WSL:** adds `pbcopy`/`pbpaste`, `cdwin`, and `open`. To use a Windows SSH
   agent such as Bitwarden or 1Password, run `./bin/ssh-bridge enable`.
 
