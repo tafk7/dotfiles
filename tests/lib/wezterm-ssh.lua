@@ -35,10 +35,12 @@ local function reset(selected, overrides, distro)
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
   resolved_path, master_path = '/home/you/.ssh/cm-tab', '/home/you/.ssh/cm-tab'
+  os.remove('C:\\Temp\\.wezterm.lua.bak')
   local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'wb')); f:write(source); f:close()
   package.loaded.wezterm = {
     GLOBAL = {}, config_file = 'C:\\Temp\\.wezterm.lua',
     config_builder = function() return {} end,
+    add_to_config_reload_watch_list = function() end,
     action = setmetatable({}, { __index = function(_, name)
       return setmetatable({ name = name }, { __call = function(_, a) return { name = name, arg = a } end })
     end }),
@@ -67,7 +69,7 @@ local function reset(selected, overrides, distro)
         if die_on_operation == 'scp' then dead = true; return false, '', 'master died' end
         if a[#a - 1]:find('wezterm.lua', 1, true) then
           local f = assert(io.open('C:\\Temp\\.wezterm.lua.new', 'wb'))
-          f:write(source:gsub("local CONFIG_REVISION = '%x+'", "local CONFIG_REVISION = 'abcdefabcdef'")); f:close()
+          f:write((source:gsub("local CONFIG_REVISION = '%x+'", "local CONFIG_REVISION = 'abcdefabcdef'"))); f:close()
         end
         return true, '', ''
       elseif tool == 'powershell.exe' then return true, 'report.txt\r\n', '' end
@@ -76,18 +78,14 @@ local function reset(selected, overrides, distro)
     background_child_process = function() error('unexpected background process') end,
     procinfo = { get_info_for_pid = function(pid) lookups = lookups + 1; return procs[pid] end },
   }
-  local customized = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = '" .. route .. "'")
-  if configured_distro then
-    customized = customized:gsub('local SSH_WSL_DISTRO = nil', function()
-      return 'local SSH_WSL_DISTRO = ' .. string.format('%q', configured_distro)
-    end)
-  end
-  for name, value in pairs(overrides or {}) do
-    customized = customized:gsub('local ' .. name .. ' = nil', function()
-      return 'local ' .. name .. ' = ' .. string.format('%q', value)
-    end, 1)
-  end
-  config = assert(loadstring(customized))()
+  local values = { SSH_ROUTE = route, SSH_WSL_DISTRO = configured_distro or nil }
+  for name, value in pairs(overrides or {}) do values[name] = value end
+  local lines = { 'return {' }
+  for name, value in pairs(values) do table.insert(lines, name .. ' = ' .. string.format('%q', value) .. ',') end
+  table.insert(lines, '}')
+  local f = assert(io.open('C:\\Users\\you\\.wezterm.local.lua', 'wb'))
+  f:write(table.concat(lines, '\n')); f:close()
+  config = assert(loadstring(source))()
 end
 local function event(name, value) return handlers['user-var-changed'](window, pane, name, value) end
 local function paste()
@@ -241,7 +239,7 @@ for _, args in ipairs {
     function() event('dl_config', '123456abcdef/wezterm.lua') end,
     function() event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/') end,
   } do
-    reset('wsl', { PASTE_FALLBACK_HOST = 'myhost' }); argv = args; perform()
+    reset('wsl', { MAIN_HOST = 'myhost' }); argv = args; perform()
     eq(#calls, 0); eq(#actions, 0); eq(#toasts, 1)
     assert(toasts[1]:find('start the tab as ssh ALIAS', 1, true))
   end
@@ -322,7 +320,7 @@ for _, a in ipairs(transport_calls()) do assert(not has(a, 'scp')) end
 assert(toasts[1]:find('path failure', 1, true))
 eq(config.set_environment_variables.WSLENV, 'KEEP/p:LC_TAFK_WEZTERM')
 eq(#config.launch_menu, 1)
-reset('wsl', { SSH_LAUNCH_HOST = 'myhost' })
+reset('wsl', { MAIN_HOST = 'myhost' })
 eq(config.launch_menu[2].label, 'SSH through WSL (myhost)')
 eq(table.concat(config.launch_menu[2].args, '|'), 'wsl.exe|-d|Ubuntu|--exec|ssh|myhost')
 for _, value in ipairs { '', 'KEEP/p:LC_TAFK_WEZTERM' } do
@@ -358,16 +356,14 @@ die_on_operation = 'scp'; actions[1].arg.action.callback(window, pane, 'report.t
 eq(#toasts, 1); eq(toasts[1], 'dev: not connected; reconnect the tab')
 transport_calls()
 
--- Updating the generic copy keeps this machine's chosen transport.
-reset('wsl', { SSH_LAUNCH_HOST = 'myhost', PASTE_FALLBACK_HOST = 'myhost', DL_DEST = 'D:\\Incoming % files', UP_SOURCE = 'E:\\Uploads' }); update()
+-- Updating replaces the generic copy verbatim and leaves local settings alone.
+reset('wsl', { MAIN_HOST = 'myhost', DL_DEST = 'D:\\Incoming % files', UP_SOURCE = 'E:\\Uploads' }); update()
 local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'rb'))
 local updated = f:read('*a'); f:close()
-local function setting(name)
-  return assert(loadstring('return ' .. assert(updated:match('local ' .. name .. ' = ([^\n]+)'))))()
-end
-eq(setting('SSH_ROUTE'), 'wsl'); eq(setting('SSH_WSL_DISTRO'), 'Ubuntu')
-eq(setting('SSH_LAUNCH_HOST'), 'myhost')
-eq(setting('PASTE_FALLBACK_HOST'), 'myhost'); eq(setting('DL_DEST'), 'D:\\Incoming % files'); eq(setting('UP_SOURCE'), 'E:\\Uploads')
+assert(updated == (source:gsub("local CONFIG_REVISION = '%x+'", "local CONFIG_REVISION = 'abcdefabcdef'")), 'config update changed the downloaded bytes')
+local saved = dofile('C:\\Users\\you\\.wezterm.local.lua')
+eq(saved.SSH_ROUTE, 'wsl'); eq(saved.SSH_WSL_DISTRO, 'Ubuntu'); eq(saved.MAIN_HOST, 'myhost')
+eq(saved.DL_DEST, 'D:\\Incoming % files'); eq(saved.UP_SOURCE, 'E:\\Uploads')
 end
 local ok, err = xpcall(main, debug.traceback)
 if not ok then io.stderr:write('FAIL: ' .. err .. '\n'); os.exit(1) end

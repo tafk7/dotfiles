@@ -192,6 +192,14 @@ yo <command>              # print output and copy it to the clipboard
   first copy, `dl --wezterm` on the host, or the command palette's "Update
   this WezTerm config from the tab's SSH host", replaces it from the host
   (`dl --wezterm` asks first) and keeps the old one as `.bak`.
+  Copy the config unchanged each time. Per-machine settings live outside
+  dotfiles in `%USERPROFILE%\.wezterm.local.lua`, returning a Lua table.
+  Set `MAIN_HOST` there to add its SSH launch-menu entry and open its tab
+  with Ctrl+Alt+T. It is also the fallback when the current tab's host cannot
+  be read. On a password-login laptop, set `SSH_ROUTE = 'wsl'` there too;
+  see [laptop setup](docs/customization.md#wezterm-ssh-through-wsl).
+  Updating an old copy offers to move its settings into the local file;
+  later updates leave the local file intact.
 - **Downloads:** `dl FILE...` on the host saves files to your Windows
   Downloads folder through WezTerm, which fetches them with scp from the tab's
   SSH host (so plain `ssh <host>` must log in without a prompt, as for

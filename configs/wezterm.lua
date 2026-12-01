@@ -4,29 +4,162 @@
 -- WezTerm owns top-level tabs, the Windows clipboard, and presentation.
 -- Tmux owns remote sessions, windows, panes, layouts, and scrollback.
 
-local SSH_ROUTE = 'windows' -- 'windows': key login; 'wsl': share the tab's login
-local SSH_WSL_DISTRO = nil -- nil: WSL's default distribution (see docs/customization.md)
-local SSH_LAUNCH_HOST = nil -- optional alias for an SSH-through-WSL launch-menu entry
-local PASTE_FALLBACK_HOST = nil -- e.g. 'dev', when the foreground host cannot be read
-local DL_DEST = nil -- nil: %USERPROFILE%\Downloads
-local UP_SOURCE = nil -- nil: %USERPROFILE%\Downloads, for bare names and the picker
-
--- Preserve these settings when updating from a host's generic config.
-local MACHINE_SETTINGS = {
-  { 'SSH_ROUTE', SSH_ROUTE }, { 'SSH_WSL_DISTRO', SSH_WSL_DISTRO },
-  { 'SSH_LAUNCH_HOST', SSH_LAUNCH_HOST },
-  { 'PASTE_FALLBACK_HOST', PASTE_FALLBACK_HOST }, { 'DL_DEST', DL_DEST }, { 'UP_SOURCE', UP_SOURCE },
-}
-
 local wezterm = require 'wezterm'
 local act = wezterm.action
 
 local config = wezterm.config_builder()
 
+-- Keep machine settings in %USERPROFILE%\.wezterm.local.lua, outside dotfiles.
+-- It returns a table; see docs/customization.md. Defaults need no local file:
+-- Windows SSH, WSL's default distribution, no main host, and Downloads for dl/up.
+-- Table fields also keep older updaters from rewriting this downloaded copy.
+local SETTING_NAMES = { 'SSH_ROUTE', 'SSH_WSL_DISTRO', 'MAIN_HOST', 'DL_DEST', 'UP_SOURCE' }
+local defaults = { SSH_ROUTE = 'windows' }
+local local_path = os.getenv('USERPROFILE') and (os.getenv('USERPROFILE') .. '\\.wezterm.local.lua')
+local function file_exists(path)
+  if not path then return false end
+  local f, _, code = io.open(path, 'rb')
+  if f then f:close(); return true end
+  return code ~= 2 -- an unreadable file is still present; never replace it
+end
+
+local function validate_settings(values)
+  if type(values) ~= 'table' then error('must return a table') end
+  local result = {}
+  for _, name in ipairs(SETTING_NAMES) do
+    local value = values[name]
+    if value ~= nil and (type(value) ~= 'string' or value == '' or value:find('[\r\n%z]')) then
+      error(name .. ' must be a nonempty string or nil')
+    end
+    result[name] = value
+  end
+  if result.SSH_ROUTE and result.SSH_ROUTE ~= 'windows' and result.SSH_ROUTE ~= 'wsl' then
+    error("SSH_ROUTE must be 'windows' or 'wsl'")
+  end
+  return result
+end
+
+local settings, settings_error, legacy_settings = {}, nil, nil
+if local_path then
+  wezterm.add_to_config_reload_watch_list(local_path)
+  if file_exists(local_path) then
+    local ok, value = pcall(function() return validate_settings(dofile(local_path)) end)
+    if ok then settings = value else settings_error = tostring(value) end
+  end
+end
+
+-- An older config's updater keeps its machine settings in its .bak. Read
+-- literal assignments only, without executing the old config or expressions.
+local function read_legacy_settings(path)
+  local f = path and io.open(path, 'rb')
+  if not f then return nil end
+  local text = f:read('a'); f:close()
+  if not text or not text:find('local MACHINE_SETTINGS', 1, true) then return nil end
+  local values = {}
+  local function literal(expression)
+    if not expression then return nil end
+    expression = expression:gsub('^%s+', '')
+    local quote, finish = expression:sub(1, 1), nil
+    if quote == '\'' or quote == '"' then
+      local i = 2
+      while i <= #expression do
+        local char = expression:sub(i, i)
+        if char == '\\' then i = i + 2
+        elseif char == quote then finish = i; break
+        else i = i + 1 end
+      end
+    elseif expression:sub(1, 3) == 'nil' then finish = 3 end
+    if not finish then return nil end
+    local tail = expression:sub(finish + 1):gsub('^%s+', '')
+    if tail ~= '' and tail:sub(1, 2) ~= '--' then return nil end
+    local chunk = load('return ' .. expression:sub(1, finish), 'old machine setting', 't', {})
+    if not chunk then return nil end
+    local ok, value = pcall(chunk)
+    return ok and value or nil
+  end
+  local names = { 'SSH_ROUTE', 'SSH_WSL_DISTRO', 'MAIN_HOST', 'PASTE_FALLBACK_HOST', 'SSH_LAUNCH_HOST', 'DL_DEST', 'UP_SOURCE' }
+  for _, name in ipairs(names) do
+    local expression = ('\n' .. text):match('\nlocal ' .. name .. ' = ([^\r\n]+)')
+    -- Lua's %q uses quoted strings; previous handwritten settings also used
+    -- single quotes. Permit those literals or nil, with an optional comment.
+    values[name] = literal(expression)
+  end
+  values.MAIN_HOST = values.MAIN_HOST or values.PASTE_FALLBACK_HOST or values.SSH_LAUNCH_HOST
+  local ok, value = pcall(validate_settings, values)
+  return ok and value or nil
+end
+if local_path and not file_exists(local_path) then
+  legacy_settings = read_legacy_settings(wezterm.config_file and (wezterm.config_file .. '.bak'))
+  settings = legacy_settings or settings
+end
+for _, name in ipairs(SETTING_NAMES) do
+  if settings[name] == nil then settings[name] = defaults[name] end
+end
+-- Combined declarations deliberately resist an old updater's line rewrite.
+local SSH_ROUTE, SSH_WSL_DISTRO, MAIN_HOST = settings.SSH_ROUTE, settings.SSH_WSL_DISTRO, settings.MAIN_HOST
+local DL_DEST, UP_SOURCE = settings.DL_DEST, settings.UP_SOURCE
+
+local function settings_text(values)
+  local lines = { 'return {' }
+  for _, name in ipairs(SETTING_NAMES) do
+    local value = values[name]
+    table.insert(lines, '  ' .. name .. ' = ' .. (value == nil and 'nil' or string.format('%q', value)) .. ',')
+  end
+  table.insert(lines, '}')
+  return table.concat(lines, '\n') .. '\n'
+end
+
+-- Never overwrite a local file, even one that appeared while the user chose.
+local function save_local_settings(values)
+  if not local_path then return 'USERPROFILE is unavailable; kept the current config.' end
+  if file_exists(local_path) then return nil end
+  local new = local_path .. '.new'
+  local f = io.open(new, 'wb')
+  local written = f and f:write(settings_text(values))
+  local closed = f and f:close()
+  if not written or not closed then
+    os.remove(new)
+    return 'Could not write ' .. local_path .. '; kept the current config.'
+  end
+  if file_exists(local_path) then os.remove(new); return nil end
+  if not os.rename(new, local_path) then
+    os.remove(new)
+    return 'Could not put ' .. local_path .. ' in place; kept the current config.'
+  end
+end
+
+wezterm.on('window-config-reloaded', function(window, pane)
+  if settings_error then
+    if wezterm.GLOBAL.local_settings_error ~= settings_error then
+      wezterm.GLOBAL.local_settings_error = settings_error
+      window:toast_notification('WezTerm settings', local_path .. ': ' .. settings_error .. '; using defaults.', nil, 8000)
+    end
+    return
+  end
+  wezterm.GLOBAL.local_settings_error = nil
+  if not legacy_settings or file_exists(local_path) or wezterm.GLOBAL.local_settings_migration then return end
+  wezterm.GLOBAL.local_settings_migration = true
+  window:perform_action(act.InputSelector {
+    title = 'Keep this machine\'s WezTerm settings',
+    description = 'Save the old config\'s settings in ' .. local_path .. '?\n' .. settings_text(settings),
+    choices = { { id = 'yes', label = 'Save these settings' }, { id = 'no', label = 'Keep using the backup for now' } },
+    action = wezterm.action_callback(function(_, _, id)
+      if id ~= 'yes' then return end
+      local err = save_local_settings(settings)
+      if err then
+        wezterm.GLOBAL.local_settings_migration = nil
+        window:toast_notification('WezTerm settings', err, nil, 8000)
+      else
+        window:perform_action(act.ReloadConfiguration, pane)
+      end
+    end),
+  }, pane)
+end)
+
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '9443a0f841ac'
+local CONFIG_REVISION = 'cf34edcfbd4b'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -355,9 +488,13 @@ config.default_prog = { 'powershell.exe', '-NoLogo' } -- instead of cmd.exe
 config.launch_menu = {
   { label = 'PowerShell', args = { 'powershell.exe', '-NoLogo' } },
 }
-if SSH_ROUTE == 'wsl' and SSH_LAUNCH_HOST then
-  table.insert(config.launch_menu, { label = 'SSH through WSL (' .. SSH_LAUNCH_HOST .. ')',
-    args = wsl_argv { 'ssh', SSH_LAUNCH_HOST } })
+local function main_host_argv()
+  if SSH_ROUTE == 'wsl' then return wsl_argv { 'ssh', MAIN_HOST } end
+  return { 'ssh', MAIN_HOST }
+end
+if MAIN_HOST then
+  table.insert(config.launch_menu, { label = (SSH_ROUTE == 'wsl' and 'SSH through WSL (' or 'SSH (') .. MAIN_HOST .. ')',
+    args = main_host_argv() })
 end
 config.automatically_reload_config = true
 config.scrollback_lines = 5000 -- tmux keeps the long 50k-line history
@@ -390,7 +527,7 @@ config.bypass_mouse_reporting_modifiers = 'SHIFT'
 -- Ctrl+Alt+V bridges it (Alt+V is tmux's compose pane): save the clipboard
 -- image to a temp PNG, copy it to the tab's SSH host, and paste the remote
 -- path, which Claude Code attaches as an image. The host is read from the
--- tab's foreground `ssh` command line; PASTE_FALLBACK_HOST covers tabs where
+-- tab's foreground `ssh` command line; MAIN_HOST covers tabs where
 -- that fails. Uploads run with BatchMode, so plain `ssh <host>` must already
 -- authenticate without a prompt.
 local PASTE_REMOTE_DIR = '.cache/wezterm-paste' -- relative to remote $HOME
@@ -509,7 +646,7 @@ local function tool_host(window, pane)
       return nil, true
     end
   end
-  return host or PASTE_FALLBACK_HOST, false
+  return host or MAIN_HOST, false
 end
 
 local function paste_clipboard_image(window, pane)
@@ -520,7 +657,7 @@ local function paste_clipboard_image(window, pane)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return fail('No SSH host for this tab (set PASTE_FALLBACK_HOST).')
+    return fail('No SSH host for this tab (set MAIN_HOST).')
   end
   if not host_ready(window, host) then return end
 
@@ -612,7 +749,7 @@ local function download_staged(window, pane, value)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return window:toast_notification('dl', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 5000)
+    return window:toast_notification('dl', 'No SSH host for this tab (set MAIN_HOST).', nil, 5000)
   end
   if not host_ready(window, host) then return end
   local dest = free_path(DL_DEST or (os.getenv('USERPROFILE') .. '\\Downloads'), name)
@@ -643,19 +780,6 @@ local function fetch_config(host, staged)
   end
   local revision = text:match("\nlocal CONFIG_REVISION = '(%x+)'\n")
   if revision then
-    for _, setting in ipairs(MACHINE_SETTINGS) do
-      local value = setting[2] == nil and 'nil' or string.format('%q', setting[2])
-      text = text:gsub('(\nlocal ' .. setting[1] .. ' = )[^\r\n]+', function(prefix)
-        return prefix .. value
-      end, 1)
-    end
-    local dest = io.open(new, 'wb')
-    local written = dest and dest:write(text)
-    local closed = dest and dest:close()
-    if not written or not closed then
-      os.remove(new)
-      return nil, 'Could not keep the machine settings in ' .. new .. '; kept the current config.'
-    end
     return new, revision
   end
   os.remove(new)
@@ -694,7 +818,8 @@ local function install_config(window, pane, host, staged, ask)
     os.remove(new)
     return say('Already current (' .. revision .. ').')
   end
-  if not ask then
+  local needs_local = not file_exists(local_path)
+  if not ask and not needs_local then
     return say(swap_config(new, revision))
   end
   window:perform_action(act.InputSelector {
@@ -702,13 +827,15 @@ local function install_config(window, pane, host, staged, ask)
     description = string.format(
       '%s sent its WezTerm config (%s). Replace %s (%s) with it? The current copy is kept as .bak.',
       host, revision, wezterm.config_file, CONFIG_REVISION
-    ),
+    ) .. (needs_local and ('\nSave this machine\'s settings in ' .. (local_path or '.wezterm.local.lua') .. '?\n' .. settings_text(settings)) or ''),
     choices = {
       { id = 'yes', label = 'Replace it with ' .. host .. "'s (" .. revision .. ')' },
       { id = 'no', label = 'Keep this one' },
     },
     action = wezterm.action_callback(function(_, _, id)
       if id == 'yes' then
+        local err = needs_local and save_local_settings(settings)
+        if err then os.remove(new); return say(err) end
         say(swap_config(new, revision))
       else
         os.remove(new)
@@ -727,19 +854,19 @@ local function offer_config(window, pane, value)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
+    return window:toast_notification('WezTerm config', 'No SSH host for this tab (set MAIN_HOST).', nil, 8000)
   end
   if not host_ready(window, host) then return end
   install_config(window, pane, host, staged, true)
 end
 
--- Command palette: the palette is the confirmation, so no question.
+-- The palette confirms replacement; saving machine settings still asks.
 -- `dl --wezterm-config` on the host stages the file and prints its name.
 local function update_config_from_host(window, pane)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return window:toast_notification('WezTerm config', 'No SSH host for this tab (set PASTE_FALLBACK_HOST).', nil, 8000)
+    return window:toast_notification('WezTerm config', 'No SSH host for this tab (set MAIN_HOST).', nil, 8000)
   end
   if not host_ready(window, host) then return end
   local ok, out, err = host_ssh(host, nil, 'bash -lc "dl --wezterm-config"')
@@ -853,7 +980,7 @@ local function upload_requested(window, pane, value)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return say('No SSH host for this tab (set PASTE_FALLBACK_HOST); up times out.')
+    return say('No SSH host for this tab (set MAIN_HOST); up times out.')
   end
   if not host_ready(window, host) then return end
   dest = dest:gsub('%c', ''):sub(1, 200)
@@ -935,7 +1062,7 @@ end
 -- console. It closes with the host's last tab (close_with_last_tab, below);
 -- in the Windows route it outlives WezTerm itself. A LocalForward for the
 -- same port in the Windows ssh config stops it from starting. The host comes
--- from the tab, as for image paste, with the same PASTE_FALLBACK_HOST.
+-- from the tab, as for image paste, with the same MAIN_HOST.
 local FORWARD_WAIT_SECONDS = 8
 
 -- The client ports Ctrl+Alt+P's tunnels forward, by host: the only ports a
@@ -1144,7 +1271,7 @@ local function forward_shell_tools(window, pane)
   local host, refused = tool_host(window, pane)
   if refused then return end
   if not host then
-    return fail('No SSH host for this tab (set PASTE_FALLBACK_HOST).')
+    return fail('No SSH host for this tab (set MAIN_HOST).')
   end
   -- The tunnel's command line goes through cmd.exe, so every part of it is
   -- checked against cmd's metacharacters.
@@ -1315,6 +1442,16 @@ end)
 config.disable_default_key_bindings = true
 
 config.keys = {
+  {
+    key = 'phys:T',
+    mods = 'CTRL|ALT',
+    action = wezterm.action_callback(function(window, pane)
+      if not MAIN_HOST then
+        return window:toast_notification('SSH', 'Set MAIN_HOST in .wezterm.local.lua to open its SSH tab.', nil, 5000)
+      end
+      window:perform_action(act.SpawnCommandInNewTab { domain = 'DefaultDomain', args = main_host_argv() }, pane)
+    end),
+  },
   -- Top-level tabs: usually one per SSH machine, rarely more than a few, so
   -- one key cycles them (with two, it toggles); Ctrl+Shift+1..9, after this
   -- table, go to one by number. Alt is tmux's.

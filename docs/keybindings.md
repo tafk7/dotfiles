@@ -26,10 +26,16 @@ WezTerm's Ctrl+Alt+P opens or closes the tab host's shell-tool forwards,
 and closing the host's last tab closes them too; tmux's ⇅ shows their state. Ctrl+Alt+V saves the Windows clipboard image on
 that host and pastes its path. `dl` and `up` use the same transport, as does
 “Update this WezTerm config from the tab's SSH host” in Ctrl+Shift+P's
-command palette. On a password-login laptop, set `SSH_ROUTE = 'wsl'` at
-the top of `.wezterm.lua` and launch the tab with `wsl ssh dev`: one login
-then serves all of them. See [WSL setup](customization.md#wezterm-ssh-through-wsl)
+command palette. On a password-login laptop, set `SSH_ROUTE = 'wsl'` in
+the local file `%USERPROFILE%\.wezterm.local.lua` and launch the tab with
+`wsl ssh dev`: one login then serves all of them. See [WSL setup](customization.md#wezterm-ssh-through-wsl)
 for the machine settings and removal of an interim `LocalForward`.
+
+Ctrl+Alt+T opens a new tab logged in to `MAIN_HOST`, set in that local file;
+the launch menu offers the same host. It also supplies the fallback for tools
+when the tab's host cannot be read. Ctrl+Shift+Enter is fullscreen. Copy
+`configs/wezterm.lua` unchanged when updating; machine settings stay in the
+local file.
 
 `bin/keymap` reads all five layers from this checkout and traces every chord
 through them to each pane program.

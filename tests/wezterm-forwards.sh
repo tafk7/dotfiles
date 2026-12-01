@@ -13,6 +13,11 @@ driver="$TEST_ROOT/driver.lua"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 cat > "$driver" <<'EOF'
 local config_path = arg[1]
+local getenv = os.getenv
+os.getenv = function(name)
+  if name == 'USERPROFILE' then return arg[2] end
+  return getenv(name)
+end
 local calls, opened, toasts, background, pane_argv
 local pane_id, mux_panes = 1, nil   -- the pressing pane's id; the panes WezTerm's mux lists
 local mux_windows                   -- or the mux's windows, each a list of panes
@@ -125,14 +130,15 @@ local function reset(forwards_out, forwards_ok, port_ok, route, distro)
     return false, '', 'unexpected'
   end
   calls, opened, toasts, background = {}, {}, {}, nil
-  pane_argv = { 'ssh.exe', '-p', '22', 'devbox' }
+  pane_argv = { 'ssh.exe', '-p', '22', 'dev' }
   if route == 'wsl' then
-    pane_argv = distro and { 'wsl.exe', '-d', distro, '--exec', 'ssh', 'devbox' }
-      or { 'wsl.exe', 'ssh', 'devbox' }
+    pane_argv = distro and { 'wsl.exe', '-d', distro, '--exec', 'ssh', 'dev' }
+      or { 'wsl.exe', 'ssh', 'dev' }
   end
   package.loaded.wezterm = {
     GLOBAL = GLOBAL,
     config_builder = function() return {} end,
+    add_to_config_reload_watch_list = function() end,
     action = setmetatable({}, { __index = function(_, name)
       return setmetatable({ name = name }, { __call = function(self, a) return { name = self.name, arg = a } end })
     end }),
@@ -173,12 +179,9 @@ local function reset(forwards_out, forwards_ok, port_ok, route, distro)
       return windows
     end },
   }
-  if route == 'wsl' then
-    local f = assert(io.open(config_path, 'rb')); local source = f:read('*a'); f:close()
-    source = source:gsub("local SSH_ROUTE = 'windows'", "local SSH_ROUTE = 'wsl'")
-    if distro then source = source:gsub('local SSH_WSL_DISTRO = nil', "local SSH_WSL_DISTRO = '" .. distro .. "'") end
-    return assert(loadstring(source))()
-  end
+  local f = assert(io.open(arg[2] .. '\\.wezterm.local.lua', 'wb'))
+  f:write("return { SSH_ROUTE = '" .. (route or 'windows') .. "', SSH_WSL_DISTRO = " .. (distro and string.format('%q', distro) or 'nil') .. " }")
+  f:close()
   return dofile(config_path)
 end
 
@@ -203,7 +206,7 @@ local config = reset('viz\t21001\t/run/user/1001/viz/http.sock\thttp://127.0.0.1
 press(config)
 local query = calls[1]
 if not (query[1] == 'ssh' and has(query, 'BatchMode=yes') and has(query, 'ClearAllForwardings=yes')
-        and query[#query - 1] == 'devbox' and query[#query] == 'timeout 90 bash -lc "forwards toggle"') then
+        and query[#query - 1] == 'dev' and query[#query] == 'timeout 90 bash -lc "forwards toggle"') then
   fail('forwards query: ' .. table.concat(query, ' '))
 end
 if not background then fail('no tunnel started') end
@@ -214,7 +217,7 @@ local hold_id = background[#background]:match("forwards hold %-%-id (w%.%d+%-%d+
 if not hold_id then fail('the tunnel\'s hold has no id: ' .. background[#background]) end
 local expected_line = 'ssh -n -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15'
   .. ' -o ServerAliveCountMax=3 -L 127.0.0.1:21001:/run/user/1001/viz/http.sock'
-  .. " -L 127.0.0.1:21002:localhost:8080 devbox bash -lc 'forwards hold --id " .. hold_id .. " viz other' >NUL 2>&1"
+  .. " -L 127.0.0.1:21002:localhost:8080 dev bash -lc 'forwards hold --id " .. hold_id .. " viz other' >NUL 2>&1"
 if #background ~= 5 or table.concat(background, '|') ~= 'cmd.exe|/d|/s|/c|' .. expected_line then
   fail('Windows background argv changed: ' .. table.concat(background, '|'))
 end
@@ -229,7 +232,7 @@ if not (calls[2] and calls[2][1] == 'powershell.exe' and calls[2][#calls[2]]:fin
   fail('no wait for both ports')
 end
 if #opened ~= 0 then fail('opening the tunnel opened ' .. table.concat(opened, ' ')) end
-if not (toasts[1] or ''):find('devbox: viz 21001, other 21002', 1, true) then fail('toast: ' .. tostring(toasts[1])) end
+if not (toasts[1] or ''):find('dev: viz 21001, other 21002', 1, true) then fail('toast: ' .. tostring(toasts[1])) end
 
 -- `viz open` on the host: a page opens on a forwarded port, nothing else does.
 local function viz_open(value, name)
@@ -251,7 +254,7 @@ if #opened ~= 0 then fail('acted on another user variable') end
 
 -- Pressed while open: the host closed them; no tunnel, and no page opens there.
 press(reset('closed\n', true, true))
-if background or #opened ~= 0 or not (toasts[1] or ''):find('devbox: closed', 1, true) then
+if background or #opened ~= 0 or not (toasts[1] or ''):find('dev: closed', 1, true) then
   fail('toggle off: ' .. tostring(toasts[1]))
 end
 viz_open('21001 /')
@@ -269,7 +272,7 @@ end
 
 -- Nothing to forward: no tunnel, no page.
 press(reset('', false, true))
-if background or #opened ~= 0 or not (toasts[1] or ''):find('No forwards from devbox', 1, true) then
+if background or #opened ~= 0 or not (toasts[1] or ''):find('No forwards from dev', 1, true) then
   fail('empty forwards: ' .. tostring(toasts[1]))
 end
 
@@ -303,7 +306,7 @@ if not (background and background[1] == 'wsl.exe' and has(background, 'sh') and 
 local script = background[#background]
 local f = assert(io.open(arg[2], 'wb')); f:write(script); f:close()
 config = reset(listing, true, true, 'wsl', 'Ubuntu')
-pane_argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'you@devbox' }; press(config)
+pane_argv = { 'wsl.exe', '-d', 'Ubuntu', 'ssh', 'you@dev' }; press(config)
 f = assert(io.open(arg[3], 'wb')); f:write(background[#background]); f:close()
 config = reset(listing, true, true, 'wsl', 'Ubuntu'); press(config)
 if os.getenv('WEZTERM_SUPERVISOR_OUT') then
@@ -318,9 +321,9 @@ if opened[1] ~= 'http://127.0.0.1:21001/' then fail('WSL forward not recorded') 
 
 -- Rejected connection identity cannot toggle or open a page on another master.
 for _, args in ipairs {
-  { 'wsl.exe', 'ssh', '-p22', 'devbox' },
-  { 'wsl.exe', 'ssh', 'devbox', '-l', 'root' },
-  { 'wsl.exe', 'ssh', 'devbox', '-p', '2222' },
+  { 'wsl.exe', 'ssh', '-p22', 'dev' },
+  { 'wsl.exe', 'ssh', 'dev', '-l', 'root' },
+  { 'wsl.exe', 'ssh', 'dev', '-p', '2222' },
 } do
   for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
     calls, toasts = {}, {}
@@ -332,7 +335,7 @@ for _, args in ipairs {
 end
 for _, perform in ipairs { function() press(config) end, function() viz_open('21001 /') end } do
   calls, toasts = {}, {}
-  pane_argv = { 'wsl.exe', '-d', 'Another', 'ssh', 'devbox' }; perform()
+  pane_argv = { 'wsl.exe', '-d', 'Another', 'ssh', 'dev' }; perform()
   if #calls ~= 0 or #toasts ~= 1 or not toasts[1]:find('WSL distribution mismatch', 1, true) then
     fail('distribution mismatch addressed another master')
   end
@@ -349,7 +352,7 @@ if #opened ~= 0 then fail('opened a cancelled WSL port') end
 master_ok = false
 press(reset(listing, true, true, 'wsl'))
 if not (#calls == 1 and not has(calls[1], '-d') and not background and #toasts == 1
-    and toasts[1] == 'devbox: not connected; reconnect the tab') then fail('WSL disconnect handling') end
+    and toasts[1] == 'dev: not connected; reconnect the tab') then fail('WSL disconnect handling') end
 master_ok = true
 
 local function has_remote_close()
@@ -358,7 +361,7 @@ end
 hold_ready = false
 press(reset(listing, true, true, 'wsl'))
 if not has_remote_close() then fail('failed hold left remote hold running') end
-if not toasts[1]:find('hold on devbox did not start', 1, true) or GLOBAL.shared_forwards.devbox then fail('failed shared hold not cleaned up') end
+if not toasts[1]:find('hold on dev did not start', 1, true) or GLOBAL.shared_forwards.dev then fail('failed shared hold not cleaned up') end
 hold_ready = true
 
 -- A partial bind failure cancels previously added ports and never starts hold.
@@ -372,13 +375,13 @@ press(reset(listing, true, false, 'wsl'))
 if not has_remote_close() then fail('unreachable listener left remote hold running') end
 if not toasts[1]:find('did not come up', 1, true) then fail('WSL localhost failure toast') end
 if not (has(calls[#calls - 2], 'cancel') and has(calls[#calls - 1], 'cancel')) then fail('WSL localhost failure cleanup') end
-if GLOBAL.forwarded_ports.devbox then fail('WSL unreachable ports allowed browser opens') end
+if GLOBAL.forwarded_ports.dev then fail('WSL unreachable ports allowed browser opens') end
 
 -- Disconnect and a replacement master cannot reuse the old browser allowlist.
 press(reset(listing, true, true, 'wsl'))
 master_ok = false
 viz_open('21001 /')
-if #opened ~= 0 or toasts[1] ~= 'devbox: not connected; reconnect the tab' then fail('dead master allowed browser open') end
+if #opened ~= 0 or toasts[1] ~= 'dev: not connected; reconnect the tab' then fail('dead master allowed browser open') end
 master_ok = true
 press(reset(listing, true, true, 'wsl'))
 master_pid = '74'
@@ -443,27 +446,27 @@ for _, r in ipairs { 'windows', 'wsl' } do
 
   -- Never opened: nothing runs, whatever the tabs do.
   fresh(); calls, toasts, mux_reads, process_reads = {}, {}, 0, 0
-  tick(); mux_panes = { tab(5, on('devbox')) }; tick(); mux_panes = {}; tick(GRACE)
+  tick(); mux_panes = { tab(5, on('dev')) }; tick(); mux_panes = {}; tick(GRACE)
   quiet('acted with no forwards open')
 
   -- The pressing tab stays: switched away, reconnecting (PowerShell for a
   -- moment), or idle, its forwards stay open, and no process is read.
-  fresh(); open('devbox', 1); mux_panes = { pane }; mux_reads, process_reads = 0, 0
+  fresh(); open('dev', 1); mux_panes = { pane }; mux_reads, process_reads = 0, 0
   tick(); pane_argv = { 'powershell.exe', '-NoLogo' }; tick(); tick(GRACE)
   if #calls ~= 0 or #toasts ~= 0 then fail(r .. ': closed forwards while their tab is open') end
   if process_reads ~= 0 then fail(r .. ': read processes while the opening tab is open') end
 
   -- A second tab on the host keeps them; the last one closing closes them, once,
   -- after the grace.
-  pane_argv = on('devbox'); mux_panes = { pane, tab(2, on('devbox')) }; tick()
-  mux_panes = { tab(2, on('devbox')) }; tick(); tick(GRACE)
-  if remote_closes('devbox') ~= 0 then fail(r .. ': closed forwards while a second tab is on the host') end
+  pane_argv = on('dev'); mux_panes = { pane, tab(2, on('dev')) }; tick()
+  mux_panes = { tab(2, on('dev')) }; tick(); tick(GRACE)
+  if remote_closes('dev') ~= 0 then fail(r .. ': closed forwards while a second tab is on the host') end
   mux_panes = {}; tick()
-  if remote_closes('devbox') ~= 0 then fail(r .. ': closed forwards before the reconnect grace') end
+  if remote_closes('dev') ~= 0 then fail(r .. ': closed forwards before the reconnect grace') end
   tick(GRACE); tick()
-  if remote_closes('devbox') ~= 1 then fail(r .. ': last tab closed: ' .. remote_closes('devbox') .. ' remote closes') end
-  if r == 'wsl' and (cancels('devbox') ~= 2 or GLOBAL.shared_forwards.devbox) then fail('wsl: last tab did not cancel both forwards') end
-  if GLOBAL.forwarded_ports.devbox then fail(r .. ': closed forwards still allow pages') end
+  if remote_closes('dev') ~= 1 then fail(r .. ': last tab closed: ' .. remote_closes('dev') .. ' remote closes') end
+  if r == 'wsl' and (cancels('dev') ~= 2 or GLOBAL.shared_forwards.dev) then fail('wsl: last tab did not cancel both forwards') end
+  if GLOBAL.forwarded_ports.dev then fail(r .. ': closed forwards still allow pages') end
   if #toasts > 1 then fail(r .. ': more than one toast for the last tab: ' .. table.concat(toasts, ' | ')) end
   viz_open('21001 /')
   if #opened ~= 0 then fail(r .. ': opened a page after the last tab closed') end
@@ -474,47 +477,47 @@ for _, r in ipairs { 'windows', 'wsl' } do
 
   -- A second tab already on the host, reconnecting (in another window) at the
   -- moment the opening tab closes, keeps them once it is back within the minute.
-  fresh(); open('devbox', 1)
-  local b = tab(2, on('devbox'))
-  mux_windows = { { tab(1, on('devbox')) }, { b } }; tick(); tick()
+  fresh(); open('dev', 1)
+  local b = tab(2, on('dev'))
+  mux_windows = { { tab(1, on('dev')) }, { b } }; tick(); tick()
   b.argv = { 'powershell.exe', '-NoLogo' }; mux_windows = { {}, { b } }; tick(); tick(20)
-  b.argv = on('devbox'); tick(); tick(GRACE); tick(GRACE)
-  if remote_closes('devbox') ~= 0 then fail(r .. ': second tab reconnecting as the opener closed lost the forwards') end
+  b.argv = on('dev'); tick(); tick(GRACE); tick(GRACE)
+  if remote_closes('dev') ~= 0 then fail(r .. ': second tab reconnecting as the opener closed lost the forwards') end
   mux_windows = { {} }; tick(); tick(GRACE); tick()
-  if remote_closes('devbox') ~= 1 then fail(r .. ': adopted second tab closed: ' .. remote_closes('devbox') .. ' remote closes') end
+  if remote_closes('dev') ~= 1 then fail(r .. ': adopted second tab closed: ' .. remote_closes('dev') .. ' remote closes') end
 
   -- A remaining tab on the same host however it was started: user@host, or
   -- options with values (tools refuse those in WSL, a tab still counts).
-  for _, remaining in ipairs { on('you@devbox'), on('devbox', '-p', '22'), on('devbox', '-l', 'you', '-tA') } do
-    fresh(); open('devbox', 1)
-    mux_panes = { tab(1, on('devbox')), tab(2, remaining) }; tick()
+  for _, remaining in ipairs { on('you@dev'), on('dev', '-p', '22'), on('dev', '-l', 'you', '-tA') } do
+    fresh(); open('dev', 1)
+    mux_panes = { tab(1, on('dev')), tab(2, remaining) }; tick()
     mux_panes = { tab(2, remaining) }; tick(); tick(GRACE); tick(GRACE)
-    if remote_closes('devbox') ~= 0 then fail(r .. ': missed a remaining tab: ' .. table.concat(remaining, ' ')) end
+    if remote_closes('dev') ~= 0 then fail(r .. ': missed a remaining tab: ' .. table.concat(remaining, ' ')) end
   end
-  fresh(); open('you@devbox', 1)
-  mux_panes = { tab(2, on('devbox')) }; tick(); tick(GRACE); tick(GRACE)
-  if remote_closes('you@devbox') ~= 0 then fail(r .. ': opened as user@host, missed the remaining host tab') end
+  fresh(); open('you@dev', 1)
+  mux_panes = { tab(2, on('dev')) }; tick(); tick(GRACE); tick(GRACE)
+  if remote_closes('you@dev') ~= 0 then fail(r .. ': opened as user@host, missed the remaining host tab') end
 
   -- WezTerm on Windows reports a tab started through WSL as wslhost.exe; the
   -- wsl.exe above it names the host, and that tab keeps the forwards too.
   if r == 'wsl' then
-    procs = { [47928] = { name = 'wsl.exe', argv = { 'C:\\Windows\\system32\\wsl.exe', '-d', 'Ubuntu', 'ssh', 'devbox' } } }
+    procs = { [47928] = { name = 'wsl.exe', argv = { 'C:\\Windows\\system32\\wsl.exe', '-d', 'Ubuntu', 'ssh', 'dev' } } }
     local w = tab(2)
     w.info = { name = 'wslhost.exe', argv = { '', '--distro-id', '{0}', '--parent', '796' }, ppid = 47928 }
-    fresh(); open('devbox', 1)
-    mux_panes = { tab(1, on('devbox')), w }; tick()
+    fresh(); open('dev', 1)
+    mux_panes = { tab(1, on('dev')), w }; tick()
     mux_panes = { w }; tick(); tick(GRACE); tick(GRACE)
-    if remote_closes('devbox') ~= 0 then fail('wsl: missed a remaining tab reported as wslhost.exe') end
+    if remote_closes('dev') ~= 0 then fail('wsl: missed a remaining tab reported as wslhost.exe') end
     mux_panes = {}; tick(); tick(GRACE); tick()
-    if remote_closes('devbox') ~= 1 then fail('wsl: the wslhost.exe tab closing did not close the forwards') end
+    if remote_closes('dev') ~= 1 then fail('wsl: the wslhost.exe tab closing did not close the forwards') end
     procs = {}
   end
 
   -- Another host's forwards stay with its own tab.
-  fresh(); open('devbox', 1); open('otherbox', 3)
-  mux_panes = { tab(1, on('devbox')), tab(3, on('otherbox')) }; tick()
+  fresh(); open('dev', 1); open('otherbox', 3)
+  mux_panes = { tab(1, on('dev')), tab(3, on('otherbox')) }; tick()
   mux_panes = { tab(3, on('otherbox')) }; tick(); tick(GRACE); tick()
-  if remote_closes('devbox') ~= 1 or remote_closes('otherbox') ~= 0 or not GLOBAL.forwarded_ports.otherbox then
+  if remote_closes('dev') ~= 1 or remote_closes('otherbox') ~= 0 or not GLOBAL.forwarded_ports.otherbox then
     fail(r .. ': closing one host\'s last tab touched another host')
   end
   if r == 'wsl' and (cancels('otherbox') ~= 0 or not GLOBAL.shared_forwards.otherbox) then fail('wsl: cancelled another host\'s forwards') end
@@ -539,11 +542,11 @@ for _, r in ipairs { 'windows', 'wsl' } do
 
   -- Ctrl+Alt+P in a new tab while the close awaits the host: refused, and
   -- nothing it would start can be cancelled or forgotten by the old close.
-  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  fresh(); open('dev', 1); mux_panes = {}; tick()
   local during_calls, during_background
   hooks['forwards close'] = function()
     local before = #calls
-    pane_id, pane_argv, background = 9, on('devbox'), nil
+    pane_id, pane_argv, background = 9, on('dev'), nil
     press(config)
     during_calls, during_background = #calls - before, background
   end
@@ -552,15 +555,15 @@ for _, r in ipairs { 'windows', 'wsl' } do
   if during_calls ~= 0 or during_background then fail(r .. ': opened forwards while their close was pending') end
   if not (toasts[1] or ''):find('closing', 1, true) then fail(r .. ': no toast for a press during the close: ' .. table.concat(toasts, ' | ')) end
   calls, toasts = {}, {}
-  pane_argv = on('devbox'); press(config)
-  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': could not reopen after the close') end
+  pane_argv = on('dev'); press(config)
+  if not GLOBAL.forwarded_ports.dev then fail(r .. ': could not reopen after the close') end
 
   -- The same from a tab on the host as user@host: the same host, refused too.
-  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  fresh(); open('dev', 1); mux_panes = {}; tick()
   during_calls, during_background = nil, nil
   hooks['forwards close'] = function()
     local before = #calls
-    pane_id, pane_argv, background = 9, on('you@devbox'), nil
+    pane_id, pane_argv, background = 9, on('you@dev'), nil
     press(config)
     during_calls, during_background = #calls - before, background
   end
@@ -569,12 +572,12 @@ for _, r in ipairs { 'windows', 'wsl' } do
 
   -- Every child of an operation has a time limit, so a close still waiting a
   -- minute later is live: a press then is refused, whatever the clock says.
-  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  fresh(); open('dev', 1); mux_panes = {}; tick()
   during_calls, during_background = nil, nil
   hooks['forwards close'] = function()
     clock = clock + 61
     local before = #calls
-    pane_id, pane_argv, background = 9, on('devbox'), nil
+    pane_id, pane_argv, background = 9, on('dev'), nil
     press(config); press(config)
     during_calls, during_background = #calls - before, background
   end
@@ -587,15 +590,15 @@ for _, r in ipairs { 'windows', 'wsl' } do
     local late = 0
     for i = at + 1, #calls do if has(calls[i], 'cancel') then late = late + 1 end end
     if late ~= 0 then fail(r .. ': ' .. what .. ' cancelled the reopened forwards') end
-    if not GLOBAL.forwarded_ports.devbox then fail(r .. ': ' .. what .. ' forgot the reopened forwards') end
-    if r == 'wsl' and not GLOBAL.shared_forwards.devbox then fail('wsl: ' .. what .. ' forgot the reopened shared forwards') end
-    if not holds('devbox', 9) then fail(r .. ': ' .. what .. ' forgot the reopened tab') end
+    if not GLOBAL.forwarded_ports.dev then fail(r .. ': ' .. what .. ' forgot the reopened forwards') end
+    if r == 'wsl' and not GLOBAL.shared_forwards.dev then fail('wsl: ' .. what .. ' forgot the reopened shared forwards') end
+    if not holds('dev', 9) then fail(r .. ': ' .. what .. ' forgot the reopened tab') end
   end
-  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  fresh(); open('dev', 1); mux_panes = {}; tick()
   local reopened_at
   hooks['forwards close'] = function()
     clock = clock + BUSY
-    pane_id, pane_argv = 9, on('devbox')
+    pane_id, pane_argv = 9, on('dev')
     press(config)
     reopened_at = #calls
   end
@@ -603,51 +606,51 @@ for _, r in ipairs { 'windows', 'wsl' } do
   if not reopened_at then fail(r .. ': the close did not run') end
   survives('a stale close', reopened_at)
   calls, toasts = {}, {}
-  mux_panes = { tab(9, on('devbox')) }; tick(); tick(GRACE)
-  if remote_closes('devbox') ~= 0 then fail(r .. ': the reopened forwards closed with their tab open') end
+  mux_panes = { tab(9, on('dev')) }; tick(); tick(GRACE)
+  if remote_closes('dev') ~= 0 then fail(r .. ': the reopened forwards closed with their tab open') end
 
   -- The same for Ctrl+Alt+P's own close: a minute in, a press is refused;
   -- past BUSY seconds, the old toggle's "closed" leaves the new opening alone.
-  fresh(); open('devbox', 1)
+  fresh(); open('dev', 1)
   during_calls = nil
   toggle_replies = { 'closed\n' }
   hooks['forwards toggle'] = function()
     clock = clock + 61
     local before = #calls
-    pane_id, pane_argv = 9, on('devbox')
+    pane_id, pane_argv = 9, on('dev')
     press(config)
     during_calls = #calls - before
   end
-  pane_id, pane_argv = 1, on('devbox'); press(config)
+  pane_id, pane_argv = 1, on('dev'); press(config)
   if during_calls ~= 0 then fail(r .. ': a press a minute into a live toggle ran') end
-  if GLOBAL.forwarded_ports.devbox then fail(r .. ': the toggle did not close') end
-  fresh(); open('devbox', 1)
+  if GLOBAL.forwarded_ports.dev then fail(r .. ': the toggle did not close') end
+  fresh(); open('dev', 1)
   reopened_at = nil
   toggle_replies = { 'closed\n' }
   hooks['forwards toggle'] = function()
     clock = clock + BUSY
-    pane_id, pane_argv = 9, on('devbox')
+    pane_id, pane_argv = 9, on('dev')
     press(config)
     reopened_at = #calls
   end
-  pane_id, pane_argv = 1, on('devbox'); press(config)
+  pane_id, pane_argv = 1, on('dev'); press(config)
   if not reopened_at then fail(r .. ': the toggle did not run') end
   survives('a stale toggle', reopened_at)
 
   -- A close names the hold it ends. An old close that reaches the host only
   -- after a newer opening (past BUSY seconds, Ctrl+Alt+P's close, then an
   -- opening) leaves that opening's hold, and in WSL its forwards, alone.
-  fresh(); open('devbox', 1); mux_panes = {}; tick()
+  fresh(); open('dev', 1); mux_panes = {}; tick()
   reopened_at = nil
   early['forwards close'] = function()
     clock = clock + BUSY
-    pane_id, pane_argv = 9, on('devbox')
+    pane_id, pane_argv = 9, on('dev')
     toggle_replies = { 'closed\n' }; press(config); press(config)
     reopened_at = #calls
   end
   tick(GRACE)
   if not reopened_at then fail(r .. ': the close did not run') end
-  local new_id = (GLOBAL.forward_holds or {}).devbox
+  local new_id = (GLOBAL.forward_holds or {}).dev
   if not (new_id and host_holds[new_id]) then fail(r .. ': an old close ended the newer opening\'s hold') end
   survives('an old close', reopened_at)
 
@@ -656,58 +659,58 @@ for _, r in ipairs { 'windows', 'wsl' } do
   -- and releases the host.
   for _, takes in ipairs { 17, viz_budget + 10 } do
     fresh(); query_takes = takes
-    pane_id, pane_argv = 1, on('devbox'); press(config)
+    pane_id, pane_argv = 1, on('dev'); press(config)
     query_takes = nil
-    if not (GLOBAL.forwarded_ports or {}).devbox then fail(r .. ': a forwards query taking ' .. takes .. ' s did not open') end
+    if not (GLOBAL.forwarded_ports or {}).dev then fail(r .. ': a forwards query taking ' .. takes .. ' s did not open') end
   end
   fresh(); query_takes = 200; calls, toasts = {}, {}
-  pane_id, pane_argv = 1, on('devbox'); press(config)
+  pane_id, pane_argv = 1, on('dev'); press(config)
   query_takes = nil
-  if (GLOBAL.forwarded_ports or {}).devbox or (GLOBAL.forward_busy and GLOBAL.forward_busy.devbox) then
+  if (GLOBAL.forwarded_ports or {}).dev or (GLOBAL.forward_busy and GLOBAL.forward_busy.dev) then
     fail(r .. ': a query past its limit opened or kept the host')
   end
 
   -- WSL: a stale readiness check (old master 73) returning after a newer
   -- opening on master 74 records and clears nothing.
   if r == 'wsl' then
-    fresh(); open('devbox', 1); mux_panes = {}; tick()
+    fresh(); open('dev', 1); mux_panes = {}; tick()
     reopened_at = nil
     hooks[' -O check '] = function()
       clock = clock + BUSY
       master_pid = '74'
-      pane_id, pane_argv = 9, on('devbox')
+      pane_id, pane_argv = 9, on('dev')
       press(config)
       reopened_at = #calls
     end
     tick(GRACE)
     if not reopened_at then fail('wsl: the close did not check the master') end
     survives('a stale readiness check', reopened_at)
-    if GLOBAL.ssh_masters.devbox ~= '74' then fail('wsl: a stale readiness check recorded master ' .. tostring(GLOBAL.ssh_masters.devbox)) end
+    if GLOBAL.ssh_masters.dev ~= '74' then fail('wsl: a stale readiness check recorded master ' .. tostring(GLOBAL.ssh_masters.dev)) end
   end
 
   -- Marks: one older than BUSY seconds with nothing live is reclaimed; a
   -- younger one is not. A child cut off at its limit (it fails, printing
   -- nothing) ends the operation and releases the host.
-  fresh(); GLOBAL.forward_busy = { devbox = clock - BUSY + 2 }; calls, toasts = {}, {}
-  pane_id, pane_argv = 1, on('devbox'); press(config)
+  fresh(); GLOBAL.forward_busy = { dev = clock - BUSY + 2 }; calls, toasts = {}, {}
+  pane_id, pane_argv = 1, on('dev'); press(config)
   if #calls ~= 0 or not (toasts[1] or ''):find('closing', 1, true) then fail(r .. ': a live mark did not hold') end
   calls, toasts = {}, {}; clock = clock + 2; press(config)
-  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': an abandoned mark was not reclaimed') end
+  if not GLOBAL.forwarded_ports.dev then fail(r .. ': an abandoned mark was not reclaimed') end
   fresh(); config = reset('', false, true, r ~= 'windows' and r or nil)
-  pane_id, pane_argv = 1, on('devbox'); press(config)
-  if #toasts ~= 1 or (GLOBAL.forward_busy and GLOBAL.forward_busy.devbox) then fail(r .. ': a child cut off at its limit kept the host') end
+  pane_id, pane_argv = 1, on('dev'); press(config)
+  if #toasts ~= 1 or (GLOBAL.forward_busy and GLOBAL.forward_busy.dev) then fail(r .. ': a child cut off at its limit kept the host') end
   config = reset(listing, true, true, r ~= 'windows' and r or nil)
-  calls, toasts = {}, {}; pane_argv = on('devbox'); press(config)
-  if not GLOBAL.forwarded_ports.devbox then fail(r .. ': could not open after a cut-off child') end
+  calls, toasts = {}, {}; pane_argv = on('dev'); press(config)
+  if not GLOBAL.forwarded_ports.dev then fail(r .. ': could not open after a cut-off child') end
 
   -- Every child of an opening and a close has its limit: in WSL each runs
   -- under timeout; a command on the host does too, login shell included;
   -- Windows' ssh has a connect timeout and keepalives.
   fresh(); calls = {}
-  pane_id, pane_argv = 1, on('devbox'); press(config)       -- an opening
+  pane_id, pane_argv = 1, on('dev'); press(config)       -- an opening
   toggle_replies = { 'closed\n' }; press(config)            -- Ctrl+Alt+P's close
-  pane_argv = on('devbox'); press(config); mux_panes = {}; tick(); tick(GRACE)   -- the last-tab close
-  if remote_closes('devbox') ~= 1 then fail(r .. ': the limits check missed the last-tab close') end
+  pane_argv = on('dev'); press(config); mux_panes = {}; tick(); tick(GRACE)   -- the last-tab close
+  if remote_closes('dev') ~= 1 then fail(r .. ': the limits check missed the last-tab close') end
   for _, a in ipairs(calls) do
     local line = table.concat(a, ' ')
     if a[1] == 'wsl.exe' then
@@ -740,12 +743,12 @@ end
 
 -- WSL: a master already gone took its forwards and hold with it; quiet.
 for k in pairs(GLOBAL) do GLOBAL[k] = nil end
-config = reset(listing, true, true, 'wsl'); pane_id, pane_argv = 1, { 'wsl.exe', 'ssh', 'devbox' }
+config = reset(listing, true, true, 'wsl'); pane_id, pane_argv = 1, { 'wsl.exe', 'ssh', 'dev' }
 press(config); calls, toasts = {}, {}
 master_ok = false; mux_panes, mux_windows = {}, nil; tick(); tick(GRACE); tick()
 master_ok = true
-if remote_closes('devbox') ~= 0 or cancels('devbox') ~= 0 or #toasts ~= 0 then fail('wsl: acted on a dead master') end
-if GLOBAL.forwarded_ports.devbox or GLOBAL.shared_forwards.devbox then fail('wsl: dead master left forward state') end
+if remote_closes('dev') ~= 0 or cancels('dev') ~= 0 or #toasts ~= 0 then fail('wsl: acted on a dead master') end
+if GLOBAL.forwarded_ports.dev or GLOBAL.shared_forwards.dev then fail('wsl: dead master left forward state') end
 EOF
 
 "$NVIM_BIN" --headless --clean -l "$driver" "${WEZTERM_TEST_CONFIG:-$ROOT/configs/wezterm.lua}" "$TEST_ROOT/supervisor.sh" \
@@ -826,20 +829,20 @@ closed() {   # the hold was closed as Ctrl+Alt+P closes it: remote close, both f
 not_tabs() {
   rm -rf "$TEST_ROOT/proc"; mkdir -p "$TEST_ROOT/proc"
   proc 101 ssh ssh -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false -o ControlPath=/home/you/.ssh/cm-tab \
-    -n -T -o ClearAllForwardings=yes devbox "bash -lc 'forwards hold --shared viz other'"
-  proc 102 ssh /usr/bin/ssh -oControlMaster=no -O check devbox
+    -n -T -o ClearAllForwardings=yes dev "bash -lc 'forwards hold --shared viz other'"
+  proc 102 ssh /usr/bin/ssh -oControlMaster=no -O check dev
   proc 103 ssh 'ssh: /home/you/.ssh/cm-tab [mux]'
   proc 104 ssh ssh -tA otherbox
-  proc 105 bash bash -c 'ssh devbox'
-  proc 106 ssh ssh -o ControlMaster=no devbox
-  proc 107 ssh ssh -x -oClearAllForwardings=yes -s devbox sftp
-  proc 108 ssh ssh -O check devbox
+  proc 105 bash bash -c 'ssh dev'
+  proc 106 ssh ssh -o ControlMaster=no dev
+  proc 107 ssh ssh -x -oClearAllForwardings=yes -s dev sftp
+  proc 108 ssh ssh -O check dev
 }
 not_tabs
 supervise
 ended 5 || { kill "$supervisor"; echo 'FAIL: helper, hold or master ssh counted as an interactive client' >&2; exit 1; }
 closed || { echo "FAIL: no client: not closed: $(cat "$TEST_ROOT/watch.log")" >&2; exit 1; }
-not_tabs; proc 110 ssh ssh -tA devbox; proc 111 ssh /usr/bin/ssh you@devbox
+not_tabs; proc 110 ssh ssh -tA dev; proc 111 ssh /usr/bin/ssh you@dev
 supervise
 sleep 1.5
 kill -0 "$supervisor" 2>/dev/null || { echo 'FAIL: supervisor ended the hold while a tab is on the host' >&2; exit 1; }
@@ -864,7 +867,7 @@ n=$(($(cat "$SLEEP_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$SLEEP_COUN
 [ "$n" != 5 ] || mv "$SLEEP_AWAY" "$SLEEP_CLIENT"
 SLEEP
 chmod +x "$TEST_ROOT/sleepbin/sleep"
-not_tabs; proc 130 ssh ssh -tA devbox
+not_tabs; proc 130 ssh ssh -tA dev
 : > "$TEST_ROOT/watch.log"; rm -f "$TEST_ROOT/sleeps"
 PATH="$TEST_ROOT/sleepbin:$TEST_ROOT/bin:$PATH" SLEEP_COUNT="$TEST_ROOT/sleeps" SLEEP_CLIENT="$TEST_ROOT/proc/130" SLEEP_AWAY="$TEST_ROOT/away-130" \
   SHIM_LOG="$TEST_ROOT/watch.log" SHIM_PID=73 SHIM_HOLD=30 sh "$TEST_ROOT/watch.sh" & supervisor=$!
@@ -875,7 +878,7 @@ rm -rf "$TEST_ROOT/proc/130"
 ended 5 || { kill "$supervisor"; echo 'FAIL: hold outlived the tab that came back' >&2; exit 1; }
 # Opened from a user@host tab: that same tab still counts, past the deadline.
 sed 's|^procs=/proc poll=10 polls=6$|procs='"$TEST_ROOT"'/proc poll=0.1 polls=3|' "$TEST_ROOT/supervisor-user.sh" > "$TEST_ROOT/watch-user.sh"
-not_tabs; proc 120 ssh ssh -tA you@devbox
+not_tabs; proc 120 ssh ssh -tA you@dev
 supervise watch-user.sh
 sleep 1.5
 kill -0 "$supervisor" 2>/dev/null || { echo 'FAIL: opened from user@host, the watch closed under that tab' >&2; exit 1; }
