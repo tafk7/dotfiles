@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Print a random 16-character password: letters, digits and specials, with at least
+# one digit and one special character.
+#
+# Usage: gen16
+set -euo pipefail
+case "${1:-}" in
+    -h|--help) sed -n '2,5s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+esac
+export LC_ALL=C
+digits='0123456789'
+# '-' last, so tr reads it as itself, not as a range.
+specials='!@#$%^&*()_=+[]{};:,.?-'
+all="A-Za-z0-9${specials}"
+
+d=$(tr -dc "$digits" < /dev/urandom | head -c 1 || true)
+s=$(tr -dc "$specials" < /dev/urandom | head -c 1 || true)
+rest=$(tr -dc "$all" < /dev/urandom | head -c 14 || true)
+
+printf '%s%s%s' "$d" "$s" "$rest" | fold -w1 | shuf | tr -d '\n'
+echo
