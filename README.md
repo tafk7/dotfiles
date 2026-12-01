@@ -204,19 +204,35 @@ yo <command>              # print output and copy it to the clipboard
   or create the local settings file first. Migration shows the backup's
   modification date and settings before saving. Later updates leave the
   local file intact.
-- **Downloads:** `dl FILE...` on the host saves files to your Windows
-  Downloads folder through WezTerm, which fetches them with scp from the tab's
+- **Downloads:** `dl FILE... [WINDIR]` on the host saves files to your Windows
+  Downloads folder through WezTerm. A last Windows-shaped argument selects a
+  different folder: `dl a.pdf b.csv 'C:\Users\you\Desktop'`. WezTerm asks
+  before writing outside Downloads, and refuses system/startup folders,
+  junctions/symlinks, and network/device paths. It fetches with scp from the tab's
   SSH host (so plain `ssh <host>` must log in without a prompt, as for
   Ctrl+Alt+V). A relative name not found in the current directory is looked up
   in `DL_PATH` (colon-separated; set it in `~/.shell.env`, e.g.
   `export DL_PATH="$DOTFILES_DIR"`); Tab completes those names too. Outside
   WezTerm, `dl` prints the `scp` command to run from the laptop instead.
-- **Uploads:** `up WINDOWS-PATH [DEST]` on the host has WezTerm send a file
-  from Windows, after it shows you the file and you confirm: `up report.pdf`
-  (a bare or relative name is in Downloads), `up ~/Desktop/x.txt` (your
-  Windows home), `up 'C:\data\a.csv' sub/` (quote backslashes, or use `/`).
-  Plain `up` picks from Downloads. DEST, here by default, is a directory or a
-  new name; nothing is overwritten. Network paths are refused.
+  Downloads never overwrite: a taken name becomes `name (1).ext`.
+- **Uploads:** `up WINFILE... [DEST]` on the host has WezTerm show and ask
+  about each Windows file before sending it: `up 'C:\data\a.csv' sub/`, or
+  `up 'C:\data\a.csv' 'D:\data\b.csv'`. A last host-shaped argument is DEST;
+  otherwise all files land in the current directory. A directory keeps their
+  names; one file can be given a new name. Multiple files need a directory.
+  Plain `up` opens the Downloads picker. Bare/relative Windows filenames and
+  `~` as Windows home are unsupported; `~` means the host home, so
+  `up 'C:\data\a.csv' ~/notes/` sends to your host's notes directory.
+  Nothing is overwritten, and a cancellation stops the remaining uploads.
+  Network/device paths are refused. Outside WezTerm, `up` prints a PowerShell
+  `scp` command to run from the laptop.
+  For both commands, Windows shapes are `C:\...`, `C:/...`, `\\server\share\...`,
+  `/C:/...`, and `file:///C:/...` (file URLs decode `%20` as a space).
+  Put the destination last; `--to` is unsupported.
+  Drop files or folders into the configured WezTerm to preserve spaces and
+  backslashes as Bash arguments, or single-quote manually pasted paths.
+  The config uses global POSIX drop quoting for remote Bash; local PowerShell
+  panes need PowerShell quoting when a path contains shell metacharacters.
 - **Passwords:** `gen16` prints a random 16-character password with at least
   one digit and one special character.
 - **WSL:** adds `pbcopy`/`pbpaste`, `cdwin`, and `open`. To use a Windows SSH

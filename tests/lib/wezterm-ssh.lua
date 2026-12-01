@@ -14,6 +14,7 @@ local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
 local function has(a, v) for _, x in ipairs(a) do if x == v then return true end end return false end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path, configured_distro, default_distro, child_failure
+local folder_failure, move_failure
 local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
 local window = {
@@ -31,6 +32,7 @@ end
 local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation, child_failure = nil, nil
+  folder_failure, move_failure = nil, nil
   foreground, procs, lookups = nil, {}, 0
   configured_distro, default_distro = distro, 'Ubuntu'
   if distro == nil then configured_distro = 'Ubuntu' end
@@ -73,7 +75,19 @@ local function reset(selected, overrides, distro)
           f:write((source:gsub("local CONFIG_REVISION = '%x+'", "local CONFIG_REVISION = 'abcdefabcdef'"))); f:close()
         end
         return true, '', ''
-      elseif tool == 'powershell.exe' then return true, 'report.txt\r\n', '' end
+      elseif tool == 'powershell.exe' then
+        local script = a[#a]
+        if script:find('GetTempFileName', 1, true) then return true, 'C:\\Temp\\dl.tmp\r\n', '' end
+        if script:find('[IO.File]::Move', 1, true) then
+          if move_failure then return false, '', move_failure end
+          return true, 'C:\\Users\\you\\Downloads\\report.txt\r\n', ''
+        end
+        if script:find('$path = ', 1, true) then
+          if folder_failure then return false, '', folder_failure end
+          return true, (assert(script:match("%$path = '([^']*)'"))) .. '\r\n', ''
+        end
+        return true, 'report.txt\r\n', ''
+      end
       error('unexpected tool: ' .. table.concat(a, ' '))
     end,
     background_child_process = function() error('unexpected background process') end,
@@ -123,8 +137,8 @@ for _, r in ipairs { 'windows', 'wsl' } do
   local t = transport_calls()
   local a = t[#t]
   eq(a[#a - 1], 'dev:.cache/dl/123456abcdef/report.txt')
-  eq(a[#a], r == 'wsl' and '/drives/c/Users/you/Downloads/report.txt' or 'C:\\Users\\you\\Downloads\\report.txt')
-  if r == 'windows' then eq(table.concat(a, '|'), 'scp|-q|-o|BatchMode=yes|dev:.cache/dl/123456abcdef/report.txt|C:\\Users\\you\\Downloads\\report.txt') end
+  eq(a[#a], r == 'wsl' and '/drives/c/Temp/dl.tmp' or 'C:\\Temp\\dl.tmp')
+  if r == 'windows' then eq(table.concat(a, '|'), 'scp|-q|-o|BatchMode=yes|dev:.cache/dl/123456abcdef/report.txt|C:\\Temp\\dl.tmp') end
   reset(r); paste(); t = transport_calls(); a = t[#t]
   assert(a[#a - 1]:match(r == 'wsl' and '^/drives/c/Temp/clip%-' or '^C:\\Temp\\clip%-'))
   assert(pasted:match('^/home/you/%.cache/wezterm%-paste/clip%-'))
@@ -134,7 +148,7 @@ for _, r in ipairs { 'windows', 'wsl' } do
   reset(r); event('dl_config', '123456abcdef/wezterm.lua')
   eq(actions[1].name, 'InputSelector'); transport_calls()
   local f = assert(io.open('C:\\Users\\you\\Downloads\\report.txt', 'wb')); f:write('report'); f:close()
-  reset(r); event('up_request', '123456abcdef\nreport.txt\ndev:/tmp/report.txt')
+  reset(r); event('up_request', '123456abcdef\nC:/Users/you/Downloads/report.txt\ndev:/tmp/report.txt')
   eq(actions[1].name, 'InputSelector')
   actions[1].arg.action.callback(window, pane, 'yes')
   t = transport_calls(); a = t[#t]
@@ -145,6 +159,103 @@ for _, r in ipairs { 'windows', 'wsl' } do
   transport_calls(); assert(toasts[1]:find('Sent ', 1, true))
   os.remove('C:\\Users\\you\\Downloads\\report.txt')
 end
+
+-- Transfer input and laptop consent are separate: paths never select a file
+-- in Downloads implicitly, and a supplied download folder requires approval.
+local failures = {}
+local function check(label, fn)
+  local ok, why = pcall(fn)
+  if not ok then table.insert(failures, label .. ': ' .. tostring(why)) end
+end
+check('POSIX drop quoting', function() reset('windows'); eq(config.quote_dropped_files, 'Posix') end)
+local transfer_file = assert(io.open('C:\\Users\\you\\Downloads\\report.txt', 'wb'))
+transfer_file:write('report'); transfer_file:close()
+for _, r in ipairs { 'windows', 'wsl' } do
+  for _, src in ipairs { 'C:\\Users\\you\\Downloads\\report.txt', 'C:/Users/you/Downloads/report.txt',
+    '/C:/Users/you/Downloads/report.txt', 'file:///C:/Users/you/Downloads/report.txt' } do
+    check('upload ' .. r .. ' ' .. src, function()
+      reset(r); event('up_request', '123456abcdef\n' .. src .. '\ndev:/tmp/')
+      eq(#actions, 1); eq(actions[1].name, 'InputSelector')
+      local t = transport_calls(); for _, a in ipairs(t) do assert(executable(a) ~= 'scp') end
+      actions[1].arg.action.callback(window, pane, 'no')
+      t = transport_calls(); eq(t[#t][#t[#t]], 'dev:.cache/up/123456abcdef/.status')
+    end)
+  end
+  for _, src in ipairs { 'report.txt', '~/Desktop/report.txt', '/home/you/report.txt',
+    '\\\\server\\share\\report.txt', '\\\\?\\C:\\report.txt', 'C:/a/../b', 'file:///C:/a%0Ab',
+    'C:/a:stream', 'C:/a/CON', 'C:/a/trailing. ' } do
+    check('refuse upload ' .. r .. ' ' .. src, function()
+      reset(r); event('up_request', '123456abcdef\n' .. src .. '\ndev:/tmp/')
+      eq(#actions, 0)
+      for _, a in ipairs(transport_calls()) do
+        if executable(a) == 'scp' then eq(a[#a], 'dev:.cache/up/123456abcdef/.status') end
+      end
+    end)
+  end
+  for _, dest in ipairs { 'C:\\Users\\you\\Desktop', 'C:/Users/you/Desktop',
+    '/C:/Users/you/Desktop', 'file:///C:/Users/you/My%20files' } do
+    check('download consent ' .. r .. ' ' .. dest, function()
+      reset(r); event('dl_fetch', '123456abcdef/report.txt\n' .. dest)
+      eq(#actions, 1); eq(actions[1].name, 'InputSelector')
+      for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
+      actions[1].arg.action.callback(window, pane, 'yes')
+      local t = transport_calls(); local a = t[#t]
+      eq(a[#a - 1], 'dev:.cache/dl/123456abcdef/report.txt')
+      eq(a[#a], r == 'wsl' and '/drives/c/Temp/dl.tmp' or 'C:\\Temp\\dl.tmp')
+    end)
+  end
+  check('cancel download ' .. r, function()
+    reset(r); event('dl_fetch', '123456abcdef/report.txt\nC:/Users/you/Desktop')
+    eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'no')
+    for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
+  end)
+  check('queued download questions ' .. r, function()
+    reset(r); event('dl_fetch', '123456abcdef/report.txt\nC:/Users/you/Desktop')
+    event('dl_fetch', '123456abcdee/other.txt\nC:/Users/you/Desktop')
+    eq(#actions, 1)
+    actions[1].arg.action.callback(window, pane, 'path'); eq(#actions, 2)
+    actions[2].arg.action.callback(window, pane, 'no'); eq(#actions, 3)
+    actions[3].arg.action.callback(window, pane, 'yes')
+    local t = transport_calls(); eq(t[#t][#t[#t] - 1], 'dev:.cache/dl/123456abcdee/other.txt')
+  end)
+  for _, dest in ipairs { '\\\\server\\share', '\\\\?\\C:\\Users\\you', 'C:/a/../Windows',
+    'C:/a:stream', 'file:///C:/bad%0Afolder', 'C:/trailing.', 'C:/PROGRA~1', 'file:///C:/bad%GGfolder' } do
+    check('refuse download path ' .. r .. ' ' .. dest, function()
+      reset(r); event('dl_fetch', '123456abcdef/report.txt\n' .. dest)
+      eq(#actions, 0)
+      for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
+      assert(#toasts > 0)
+    end)
+  end
+  for _, reason in ipairs { 'System and startup folders are refused', 'Reparse-point folders are refused',
+    'The destination is not a directory', 'Access denied' } do
+    check('folder refusal ' .. r .. ' ' .. reason, function()
+      reset(r); folder_failure = reason
+      event('dl_fetch', '123456abcdef/report.txt\nC:/Users/you/Desktop')
+      eq(#actions, 0)
+      for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
+      assert(toasts[1]:find(reason, 1, true))
+    end)
+  end
+  check('move failure ' .. r, function()
+    reset(r); move_failure = 'Access denied'; event('dl_fetch', '123456abcdef/report.txt')
+    assert(toasts[1]:find('Access denied', 1, true))
+  end)
+  check('staging traversal ' .. r, function()
+    reset(r); event('dl_fetch', '123456abcdef/../secret\nC:/Users/you/Desktop')
+    eq(#calls, 0); eq(#actions, 0)
+  end)
+  for _, name in ipairs { 'CON', 'report.', 'LPT1.txt' } do
+    check('unsafe staged name ' .. r .. ' ' .. name, function()
+      reset(r); event('dl_fetch', '123456abcdef/' .. name)
+      eq(#actions, 0)
+      for _, a in ipairs(transport_calls()) do assert(executable(a) ~= 'scp') end
+      assert(#toasts > 0)
+    end)
+  end
+end
+assert(#failures == 0, table.concat(failures, '\n'))
+os.remove('C:\\Users\\you\\Downloads\\report.txt')
 
 -- WSL foreground parsing: options around ssh, value-taking and bundled ssh flags.
 for _, args in ipairs {

@@ -1,16 +1,19 @@
 #!/bin/bash
-# Upload a file from the computer you SSH in from to this machine, through WezTerm.
+# Upload files from the computer you SSH in from to this machine, through WezTerm.
 #
-# Usage: up WINDOWS-PATH [DEST]   WezTerm shows the file and asks, then sends it
+# Usage: up WINFILE... [DEST]   WezTerm shows each file and asks, then sends it
 #        up                       pick a file from your Windows Downloads
 #
-# WINDOWS-PATH: C:\Users\you\file.pdf (quote it: bash eats unquoted
-# backslashes) or C:/Users/you/file.pdf; ~/Desktop/x.txt (quoted or not)
-# for your Windows home; a bare or relative name for your Downloads folder.
-# DEST, here by default: a directory keeps the name, anything else names the
-# file. A taken name becomes "name (1).ext", never overwritten. Uses bin/dl.
+# WINFILE: full Windows paths, C:\..., C:/..., \\server\share\...,
+# /C:/... or file:///C:/.... Dropping paths in the configured WezTerm quotes
+# them for bash; quote manually pasted paths. Network/device paths are refused.
+# DEST is the last argument if host-shaped, otherwise the current directory.
+# A directory keeps names; one file can be renamed. Multiple files need a
+# directory. A taken name becomes "name (1).ext", never overwritten.
+# ~ means the host home. Bare/relative Windows sources and --to are unsupported.
+# Outside WezTerm, prints the scp command to run on the laptop. Uses bin/dl.
 set -euo pipefail
 case "${1:-}" in
-    -h|--help) sed -n '2,11s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,15s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
 esac
 exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/dl" --up "$@"

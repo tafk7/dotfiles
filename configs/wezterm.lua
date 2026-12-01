@@ -9,6 +9,11 @@ local act = wezterm.action
 
 local config = wezterm.config_builder()
 
+-- Every dropped file/folder is a shell word in the remote bash prompt.
+-- Windows' default quoting loses unquoted backslashes and expands $/backticks.
+-- This global option also affects local panes; PowerShell expects its own quoting.
+config.quote_dropped_files = 'Posix'
+
 -- Keep machine settings in %USERPROFILE%\.wezterm.local.lua, outside dotfiles.
 -- It returns a table; see docs/customization.md. Defaults need no local file:
 -- Windows SSH, WSL's default distribution, no main host, and Downloads for dl/up.
@@ -253,7 +258,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = '883a99414d5b'
+local CONFIG_REVISION = '2ee5dff66ce2'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -805,6 +810,77 @@ end
 -- authenticate without a prompt.
 local DL_REMOTE_DIR = '.cache/dl' -- relative to remote $HOME; bin/dl's STAGE_REL
 
+-- Accept full drive paths and the file-URL forms pasted by Windows tools.
+-- UNC/device paths are recognised by bin/dl but refused before any local I/O.
+local function windows_local_path(src)
+  local p = src
+  if p:match('^file:///') then
+    p = p:sub(9)
+    if p:gsub('%%(%x%x)', ''):find('%%') then
+      return nil, 'Invalid file URL: ' .. src
+    end
+    p = p:gsub('%%(%x%x)', function(hex) return string.char(tonumber(hex, 16)) end)
+  elseif p:match('^/%a:/') then p = p:sub(2) end
+  p = p:gsub('/', '\\')
+  if p:match('^\\\\') then return nil, 'Network and device paths are refused: ' .. src end
+  if not p:match('^%a:\\') then return nil, 'Give a full Windows path, like C:\\Users\\you\\file: ' .. src end
+  if p:find('%c') or p:sub(3):find('[:*?"<>|]') then return nil, 'Invalid Windows path: ' .. src end
+  p = p:gsub('\\+', '\\')
+  for seg in p:sub(4):gmatch('[^\\]+') do
+    local stem = seg:match('^[^.]+') or seg
+    if seg == '.' or seg == '..' or seg:find('[%. ]$') or seg:match('~%d') or
+      stem:upper():match('^CON$') or stem:upper():match('^PRN$') or stem:upper():match('^AUX$') or
+      stem:upper():match('^NUL$') or stem:upper():match('^COM[1-9]$') or stem:upper():match('^LPT[1-9]$') then
+      return nil, 'Unsafe Windows path component: ' .. src
+    end
+  end
+  return p
+end
+
+local function ps_literal(value) return "'" .. value:gsub("'", "''") .. "'" end
+local function powershell(script)
+  local ok, out, err = wezterm.run_child_process {
+    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; " .. script,
+  }
+  return ok, (out or ''):gsub('[\r\n]+$', ''), err
+end
+
+-- Resolve an existing directory on the laptop. Reject junctions/symlinks in
+-- every ancestor, so a harmless-looking directory cannot lead into Windows.
+local function download_directory(src)
+  local path, why = windows_local_path(src)
+  if not path then return nil, why end
+  local ok, out, err = powershell('$path = ' .. ps_literal(path) .. '; ' .. [=[
+$item = Get-Item -Force -LiteralPath $path;
+if (!$item.PSIsContainer) { throw 'The destination is not a directory' };
+$path = $item.FullName.TrimEnd('\');
+$blocked = @($env:WINDIR, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData);
+foreach ($base in $blocked) {
+  if ($base) {
+    $base = $base.TrimEnd('\');
+    if ($path.Equals($base, [StringComparison]::OrdinalIgnoreCase) -or
+        $path.StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'System and startup folders are refused'
+    }
+  }
+};
+if ($path -match '(?i)^[A-Z]:$|^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData)(\\|$)|\\(Startup|System Volume Information|\$Recycle\.Bin)(\\|$)') {
+  throw 'System and startup folders are refused'
+};
+$parent = $item;
+while ($parent) {
+  if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse-point folders are refused' };
+  $parent = $parent.Parent
+};
+$path
+]=])
+  if not ok then return nil, (err or ''):gsub('%s+$', '') end
+  local canonical, invalid = windows_local_path(out)
+  if not canonical then return nil, invalid end
+  return canonical
+end
+
 local function staged_name(value)
   local id, name = (value or ''):match('^(%w+)/([%w%._%-]+)$')
   if not id or name:match('^%.+$') then
@@ -813,30 +889,17 @@ local function staged_name(value)
   return id .. '/' .. name, name
 end
 
--- DIR\NAME, or DIR\STEM (n).EXT for the first n that is free.
-local function free_path(dir, name)
-  local stem, ext = name:match('^(.+)(%.[^.]+)$')
-  if not stem then
-    stem, ext = name, ''
-  end
-  local path, n = dir .. '\\' .. name, 1
-  while true do
-    local f = io.open(path, 'rb')
-    if not f then
-      return path
-    end
-    f:close()
-    path = string.format('%s\\%s (%d)%s', dir, stem, n, ext)
-    n = n + 1
-  end
-end
-
 local function scp_staged(host, staged, dest)
   return host_scp(host .. ':' .. DL_REMOTE_DIR .. '/' .. staged, dest)
 end
 
+-- Several dl files can arrive before the first selector is answered. Keep
+-- one question per window visible until it is answered, then show the next.
+local download_queues = {}
 local function download_staged(window, pane, value)
-  local staged, name = staged_name(value)
+  local staged_value, requested = (value or ''):match('^([^\n]+)\n([^\n]+)$')
+  if not staged_value then staged_value = value end
+  local staged, name = staged_name(staged_value)
   if not staged then
     return
   end
@@ -846,14 +909,65 @@ local function download_staged(window, pane, value)
     return window:toast_notification('dl', 'No SSH host for this tab (set MAIN_HOST).', nil, 5000)
   end
   if not host_ready(window, host) then return end
-  local dest = free_path(DL_DEST or (os.getenv('USERPROFILE') .. '\\Downloads'), name)
-  local ok, _, err = scp_staged(host, staged, dest)
-  if ok then
-    window:toast_notification('dl', 'Saved ' .. dest, nil, 5000)
-  else
-    if not host_ready(window, host) then return end
-    window:toast_notification('dl', 'Download from ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''), nil, 8000)
+  local function say(msg) window:toast_notification('dl', msg, nil, 8000) end
+  local downloads = os.getenv('USERPROFILE') .. '\\Downloads'
+  local dest, why = download_directory(requested or DL_DEST or downloads)
+  if not dest then return say(why) end
+  local target, invalid = windows_local_path(dest .. '\\' .. name)
+  if not target then return say(invalid) end
+  local queue = download_queues[window] or {}
+  download_queues[window] = queue
+  local function complete()
+    table.remove(queue, 1)
+    if queue[1] then queue[1]() else download_queues[window] = nil end
   end
+  local function finish(msg) say(msg); complete() end
+  local function fetch()
+    if not host_ready(window, host) then return complete() end
+    -- scp only writes a fresh temporary file. File.Move never replaces the
+    -- final name, even if another download claims it while this one runs.
+    local ok, temp, err = powershell('[IO.Path]::GetTempFileName()')
+    if not ok then return finish(err) end
+    temp, why = windows_local_path(temp)
+    if not temp then return finish(why) end
+    ok, _, err = scp_staged(host, staged, temp)
+    local saved
+    if ok then
+      ok, saved, err = powershell('$temp = ' .. ps_literal(temp) .. '; $dir = ' .. ps_literal(dest)
+        .. '; $name = ' .. ps_literal(name) .. '; ' .. [=[
+$stem = [IO.Path]::GetFileNameWithoutExtension($name); $ext = [IO.Path]::GetExtension($name);
+$candidate = Join-Path $dir $name; $n = 1;
+while ($true) {
+  try { [IO.File]::Move($temp, $candidate); $candidate; break }
+  catch {
+    if (![IO.File]::Exists($candidate) -and ![IO.Directory]::Exists($candidate)) { throw };
+    $candidate = Join-Path $dir ($stem + ' (' + $n + ')' + $ext); $n++
+  }
+}
+]=])
+    end
+    os.remove(temp)
+    if ok then finish('Saved ' .. saved)
+    elseif host_ready(window, host) then finish('Download from ' .. host .. ' failed: ' .. (err or ''):gsub('%s+$', ''))
+    else complete() end
+  end
+  local show
+  show = function()
+    if dest:lower() == downloads:lower() then return fetch() end
+    window:perform_action(act.InputSelector {
+      title = 'Download from ' .. host, description = 'Save outside Downloads? Review the destination below.',
+      choices = {
+        { id = 'yes', label = 'Save it' }, { id = 'no', label = 'Cancel' },
+        { id = 'path', label = dest }, { id = 'file', label = name },
+      },
+      action = wezterm.action_callback(function(_, _, answer)
+        if answer == 'path' or answer == 'file' then return show() end
+        if answer == 'yes' then fetch() else finish('Download cancelled') end
+      end),
+    }, pane)
+  end
+  table.insert(queue, show)
+  if #queue == 1 then show() end
 end
 
 -- Replacing this file with the SSH host's configs/wezterm.lua: from the
@@ -980,7 +1094,7 @@ end
 -- Uploads to the SSH host
 -- ---------------------------------------------------------------------------
 
--- `up [WINPATH [DEST]]` on the host (bin/up) makes a private slot
+-- `up WINFILE... [DEST]` on the host (bin/up) makes one private slot per file
 -- ~/.cache/up/<id> and sets the user variable up_request to
 -- "<id>\n<WINPATH>\n<host:DEST>". Any program in a pane can set it, so nothing
 -- leaves this computer unless you confirm the file shown, or pick one. Then
@@ -992,30 +1106,9 @@ local function up_source_dir()
   return UP_SOURCE or (os.getenv('USERPROFILE') .. '\\Downloads')
 end
 
--- The full path WINPATH names, or nil and why not: C:\x or C:/x as is, ~\x in
--- the home folder, anything else in UP_SOURCE. Never a network or device path
--- (opening one would already reach out), and no . or .. so what the question
--- shows is the file sent.
+-- Explicit full Windows paths only. No host-home or Downloads shorthand.
 local function up_resolve(src)
-  local p = src:gsub('/', '\\')
-  if p:match('^\\\\') then
-    return nil, 'Network and device paths are not uploaded: ' .. src
-  end
-  if p == '~' or p:match('^~\\') then
-    p = os.getenv('USERPROFILE') .. p:sub(2)
-  elseif not p:match('^%a:\\') then
-    if p:match('^\\') or p:match('^%a:') then
-      return nil, 'Give a full path, like C:\\Users\\you\\file: ' .. src
-    end
-    p = up_source_dir() .. '\\' .. p
-  end
-  p = p:gsub('\\+', '\\')
-  for seg in p:gmatch('[^\\]+') do
-    if seg == '.' or seg == '..' then
-      return nil, 'No . or .. in the path: ' .. src
-    end
-  end
-  return p
+  return windows_local_path(src)
 end
 
 local function file_size(path)

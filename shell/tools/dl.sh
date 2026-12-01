@@ -33,7 +33,8 @@ complete -o filenames -F _dl_complete dl
 _up_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     COMPREPLY=()
-    if (( COMP_CWORD == 2 )); then
+    if (( COMP_CWORD >= 2 )) && [[ ! "$cur" =~ ^[A-Za-z]:[/\\] && "$cur" != \\\\* &&
+        ! "$cur" =~ ^/[A-Za-z]:/ && ! "$cur" =~ ^file:///[A-Za-z]:/ ]]; then
         mapfile -t COMPREPLY < <(compgen -f -- "$cur")
     elif (( COMP_CWORD == 1 )) && [[ "$cur" == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W '--help' -- "$cur")

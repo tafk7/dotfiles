@@ -1,0 +1,199 @@
+"""Exercise the public commands with a fake laptop answering staging requests."""
+import base64
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(sys.argv.pop(1)).resolve()
+WINDOWS = [r"C:\Users\you\My files", "C:/Users/you/My files",
+           r"\\server\share\My files", "/C:/Users/you/My files",
+           "file:///C:/Users/you/My%20files"]
+
+
+def values(output, name):
+    return [base64.b64decode(v).decode() for v in re.findall(
+        rb"SetUserVar=" + name.encode() + rb"=([A-Za-z0-9+/=]+)", output)]
+
+
+class Transfers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = Path(self.tmp.name)
+        self.home = self.work / "home"
+        self.home.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home), TERM_PROGRAM="WezTerm",
+                        UP_TIMEOUT="1", DL_PATH="")
+        self.env.pop("TMUX", None)
+        self.env.pop("LC_TAFK_WEZTERM", None)
+        for name in ["a", "b", "--to"]:
+            (self.work / name).write_text(name)
+
+    def run_dl(self, *args):
+        return subprocess.run(["setsid", "-w", ROOT / "bin/dl", *args],
+                              cwd=self.work, env=self.env, capture_output=True, timeout=4)
+
+    def upload(self, *args, answer="ok", laptop=True):
+        env = dict(self.env)
+        if not laptop:
+            env.pop("TERM_PROGRAM", None)
+        elif laptop == "ssh":
+            env.pop("TERM_PROGRAM", None)
+            env["LC_TAFK_WEZTERM"] = "123456abcdef"
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            process = subprocess.Popen(["setsid", "-w", ROOT / "bin/up", *args],
+                                       cwd=self.work, env=env, stdout=out, stderr=err)
+            deadline = time.monotonic() + 4
+            requests = []
+            try:
+                while process.poll() is None and time.monotonic() < deadline:
+                    output = os.pread(out.fileno(), 100000, 0)
+                    for value in values(output, "up_request"):
+                        if value in requests:
+                            continue
+                        requests.append(value)
+                        slot = self.home / ".cache/up" / value.split("\n")[0]
+                        if answer == "ok":
+                            (slot / "report.txt").write_text(str(len(requests)))
+                        (slot / ".status").write_text(answer)
+                    time.sleep(.02)
+                process.wait(timeout=1)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            return process.returncode, requests, os.pread(err.fileno(), 100000, 0).decode()
+
+    def test_download_destination_shapes(self):
+        for path in WINDOWS:
+            with self.subTest(path=path):
+                result = self.run_dl("a", "b", path)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                requests = values(result.stdout, "dl_fetch")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual([v.split("\n")[1] for v in requests], [path, path])
+                self.assertEqual([v.split("\n")[0].split("/")[1] for v in requests], ["a", "b"])
+
+    def test_download_host_names_are_all_sources(self):
+        for last in ["b", "./b", str(self.work / "b"), "C:relative", "~literal"]:
+            with self.subTest(last=last):
+                if last in ["C:relative", "~literal"]:
+                    (self.work / last).write_text(last)
+                result = self.run_dl("a", last)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(len(values(result.stdout, "dl_fetch")), 2)
+
+    def test_destination_without_download_source(self):
+        for path in WINDOWS:
+            with self.subTest(path=path):
+                result = self.run_dl(path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("at least one host file", result.stderr.decode())
+
+    def test_upload_all_windows_shapes_are_sources(self):
+        for path in WINDOWS:
+            with self.subTest(path=path):
+                rc, requests, error = self.upload(path, "D:/other.txt")
+                self.assertEqual(rc, 0, error)
+                self.assertEqual([v.split("\n")[1] for v in requests], [path, "D:/other.txt"])
+                self.assertEqual((self.work / "report.txt").read_text(), "1")
+                self.assertTrue((self.work / "report (1).txt").exists())
+                self.assertEqual((self.work / "report.txt").stat().st_mode,
+                                 (self.work / "report (1).txt").stat().st_mode)
+                for file in self.work.glob("report*"):
+                    file.unlink()
+
+    def test_host_destinations_and_multiple_uploads(self):
+        for dest in ["sub", "sub/", "./sub", str(self.work / "sub"), str(self.home), "~"]:
+            with self.subTest(dest=dest):
+                (self.work / "sub").mkdir(exist_ok=True)
+                # A quoted ~ is an ordinary host name; unquoted ~ is expanded by bash.
+                (self.work / "~").mkdir(exist_ok=True)
+                rc, requests, error = self.upload("C:/a.txt", "D:/b.txt", dest)
+                self.assertEqual(rc, 0, error)
+                self.assertEqual([v.split("\n")[1] for v in requests], ["C:/a.txt", "D:/b.txt"])
+                self.assertTrue(all(v.split("\n")[2].endswith("/") for v in requests))
+
+    def test_one_upload_can_be_renamed(self):
+        rc, requests, error = self.upload("C:/a.txt", "renamed.txt")
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual((self.work / "renamed.txt").read_text(), "1")
+
+    def test_multiple_uploads_need_a_directory(self):
+        rc, requests, error = self.upload("C:/a.txt", "D:/b.txt", "renamed.txt")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("multiple files need a destination directory", error)
+
+    def test_nonwindows_source_before_last_is_an_error(self):
+        for src in ["report.txt", "relative/report.txt", "~/Desktop/a", str(self.home / "a"), "C:relative"]:
+            with self.subTest(src=src):
+                rc, requests, error = self.upload(src, ".")
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(requests, [])
+                self.assertIn("source must be a full Windows path", error)
+
+    def test_removed_bare_and_home_sources(self):
+        for src in ["report.txt", "~/Desktop/a", str(self.home / "a"), "~"]:
+            with self.subTest(src=src):
+                rc, requests, error = self.upload(src)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(requests, [])
+                self.assertIn("at least one Windows source", error)
+
+    def test_removed_to_option(self):
+        result = self.run_dl("--to", "C:/Users/you/Desktop", "a")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(values(result.stdout, "dl_fetch"), [])
+        self.assertIn("--to is not supported", result.stderr.decode())
+        rc, requests, error = self.upload("C:/a.txt", "--to", ".")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("--to is not supported", error)
+
+    def test_picker_is_only_bare_up(self):
+        rc, requests, error = self.upload()
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].split("\n")[1], "")
+
+    def test_outside_wezterm_prints_scp_without_requesting(self):
+        rc, requests, error = self.upload("C:/My files/a.txt", ".", laptop=False)
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(requests, [])
+        self.assertIn("scp ", error)
+        self.assertIn("C:/My files/a.txt", error)
+        self.assertFalse((self.home / ".cache/up").exists())
+
+    def test_confirmation_cancel_stops_remaining_uploads(self):
+        rc, requests, error = self.upload("C:/a.txt", "D:/b.txt", answer="cancel")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("cancelled", error)
+        self.assertFalse(list((self.home / ".cache/up").iterdir()))
+
+    def test_ssh_revision_identifies_wezterm_without_term_program(self):
+        rc, requests, error = self.upload("C:/a.txt", laptop="ssh")
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(len(requests), 1)
+
+    def test_control_characters_never_enter_requests(self):
+        for args in [("C:/a\nb",), ("C:/a", "dest\nname"), ("C:/a", "D:/b\n")]:
+            with self.subTest(args=args):
+                rc, requests, error = self.upload(*args)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(requests, [])
+                self.assertIn("control character", error)
+        result = self.run_dl("a", "C:/bad\nfolder")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(values(result.stdout, "dl_fetch"), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

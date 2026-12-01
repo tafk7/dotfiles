@@ -17,6 +17,7 @@ mkdir -p "$HOME" "$TEST_ROOT/work" "$TEST_ROOT/lib/configs"
 cd "$TEST_ROOT/work"
 dl="$ROOT/bin/dl"
 unset TMUX DL_PATH
+export TERM_PROGRAM=WezTerm
 # No controlling terminal, so the user variable goes to stdout where we can read it.
 run() { setsid -w "$dl" "$@" 2>"$TEST_ROOT/err"; }
 uservar() {   # decode the user variable ${2:-dl_fetch}'s value(s) in "$1"
@@ -107,6 +108,8 @@ complete_up() {   # print COMPREPLY for "up $1 $2" (the cursor on the last word)
 }
 [[ -z "$(complete_up a.)" ]] || fail "up completed a Windows path: $(complete_up a.)"
 complete_up 'C:\x' a. | grep -qx 'a.txt' || fail "up DEST: $(complete_up 'C:\x' a.)"
+complete_up 'C:\x' 'D:\y' a. | grep -qx 'a.txt' || fail "up multiple files DEST"
+[[ -z "$(complete_up 'C:\x' 'D:\y')" ]] || fail "up completed a second Windows source"
 
 # --- up: asks WezTerm through up_request, then takes what lands in the slot.
 up="$ROOT/bin/up"
@@ -142,23 +145,20 @@ up_answer "$v" ok report.pdf pdf
 [[ "$up_rc" == 0 && "$(cat report.pdf)" == pdf ]] || fail "up: rc=$up_rc $(cat "$TEST_ROOT/up.err")"
 [[ "$(stat -c %a report.pdf)" == "$(umask -S >/dev/null; printf '%o' $(( 0666 & ~8#$(umask) )))" ]] || fail "up mode $(stat -c %a report.pdf)"
 [[ ! -e "$slot" ]] || fail "up left its slot"
-up_start report.pdf; up_answer "$v" ok report.pdf again
+up_start 'C:/Users/me/report.pdf'; up_answer "$v" ok report.pdf again
 [[ "$(cat 'report (1).pdf')" == again && "$(cat report.pdf)" == pdf ]] || fail "up overwrote"
 # DEST: a directory keeps the name; anything else names the file.
 mkdir -p sub
-up_start x.txt sub; up_answer "$v" ok x.txt 1
+up_start 'C:/Users/me/x.txt' sub; up_answer "$v" ok x.txt 1
 [[ -f sub/x.txt ]] || fail "up into a directory"
-up_start x.txt sub/y.txt; up_answer "$v" ok x.txt 2
+up_start 'C:/Users/me/x.txt' sub/y.txt; up_answer "$v" ok x.txt 2
 [[ "$(cat sub/y.txt)" == 2 ]] || fail "up to a new name"
 [[ "$(sed -n 3p <<< "$v")" == *":$TEST_ROOT/work/sub/y.txt" ]] || fail "up dest shown: $(printf %q "$v")"
-# ~ is the Windows home, also when bash already expanded it here.
-tilde='~'
-up_start "$HOME/Desktop/n.txt"; up_answer "$v" cancel
-[[ "$(sed -n 2p <<< "$v")" == "$tilde/Desktop/n.txt" ]] || fail "up ~: $(printf %q "$v")"
+up_start 'C:/Users/me/n.txt'; up_answer "$v" cancel
 # Cancel and failure end up with exit 1, the reason, and no slot.
 [[ "$up_rc" == 1 ]] || fail "up cancel: exit $up_rc"
 grep -q 'cancelled' "$TEST_ROOT/up.err" || fail "up cancel: $(cat "$TEST_ROOT/up.err")"
-up_start nope; up_answer "$v" 'fail: No such file: C:\x'
+up_start 'C:/Users/me/nope'; up_answer "$v" 'fail: No such file: C:\x'
 [[ "$up_rc" == 1 ]] || fail "up fail: exit $up_rc"
 grep -q 'No such file: C:\\x' "$TEST_ROOT/up.err" || fail "up fail: $(cat "$TEST_ROOT/up.err")"
 up_start; [[ "$(sed -n 2p <<< "$v")" == '' ]] || fail "up with no path: $(printf %q "$v")"
@@ -167,11 +167,11 @@ up_answer "$v" ok
 grep -q 'no file arrived' "$TEST_ROOT/up.err" || fail "up ok without a file: $(cat "$TEST_ROOT/up.err")"
 [[ -z "$(ls -A "$HOME/.cache/up")" ]] || fail "up left slots: $(ls -A "$HOME/.cache/up")"
 # Nothing answers: gives up, says how to scp instead, cleans up.
-UP_TIMEOUT=1 setsid -w "$up" a.txt >/dev/null 2>"$TEST_ROOT/err" && fail "up timeout: exit 0"
+UP_TIMEOUT=1 setsid -w "$up" C:/Users/me/a.txt >/dev/null 2>"$TEST_ROOT/err" && fail "up timeout: exit 0"
 grep -q "no answer from WezTerm in 1s.*scp FILE .*:$TEST_ROOT/work/" "$TEST_ROOT/err" || fail "up timeout: $(cat "$TEST_ROOT/err")"
 [[ -z "$(ls -A "$HOME/.cache/up")" ]] || fail "up timeout left its slot"
 # Refused before asking: a missing DEST directory, a line break, three words.
-for args in "x nodir/y" "x nodir/" ; do
+for args in "C:/x nodir/y" "C:/x nodir/" ; do
     # shellcheck disable=SC2086
     out="$(setsid -w "$up" $args 2>"$TEST_ROOT/err")" && fail "up $args: exit 0"
     [[ -z "$out" ]] || fail "up $args asked WezTerm"
@@ -179,7 +179,7 @@ for args in "x nodir/y" "x nodir/" ; do
 done
 setsid -w "$up" $'a\nb' >/dev/null 2>&1 && fail "up with a line break"
 setsid -w "$up" a b c >/dev/null 2>&1 && fail "up with three words"
-"$up" --help | grep -q '^Usage: up WINDOWS-PATH' || fail "up --help"
+"$up" --help | grep -q '^Usage: up WINFILE' || fail "up --help"
 
 # --- Staged copies older than a day are pruned by the next run.
 old="$HOME/.cache/dl/OLDOLDOLDOLD"

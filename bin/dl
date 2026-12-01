@@ -1,17 +1,21 @@
 #!/bin/bash
 # Download files from this machine to the computer you SSH in from, through WezTerm.
 #
-# Usage: dl FILE...             send each FILE to WezTerm's Downloads folder
+# Usage: dl FILE... [WINDIR]    send files to Windows Downloads, or WINDIR
 #        dl --wezterm           send this checkout's configs/wezterm.lua to
 #                               WezTerm, which asks, then replaces its config
 #        dl --print FILE        stage FILE and print its staged name only
 #        dl --wezterm-config    stage configs/wezterm.lua, print its staged name
 #                               (WezTerm's "Update this WezTerm config" runs it)
-#        dl --up [WINPATH [DEST]]   what bin/up runs: the other direction
+#
+# WINDIR is the last argument when Windows-shaped: C:\..., C:/..., \\server\share\...,
+# /C:/... or file:///C:/.... Quote pasted paths for bash. Other folders ask
+# on the laptop first; system/startup and network/device folders are refused.
 #
 # The host can't reach the laptop, so the laptop fetches: dl copies each file to
 # a private ~/.cache/dl/<id>/<name> and sets the terminal user variable dl_fetch
-# to "<id>/<name>" (OSC 1337 SetUserVar, wrapped for tmux's passthrough).
+# to "<id>/<name>" or "<id>/<name>\n<WINDIR>" (OSC 1337 SetUserVar,
+# wrapped for tmux's passthrough).
 # WezTerm (configs/wezterm.lua) then runs `scp <the tab's ssh host>:.cache/dl/
 # <id>/<name>` into Downloads, without overwriting a file there. WezTerm fetches
 # only from that folder, so output that sets the variable by accident or design
@@ -41,7 +45,25 @@ KEEP_MINUTES=1440
 
 die() { echo "dl: $*" >&2; exit 1; }
 
-usage() { sed -n '2,10s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,14s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+
+# A full Windows path, independent of whether it is a file or directory.
+# UNC is classified here; the laptop refuses network and device paths.
+windows_path() {
+    [[ "$1" =~ ^[A-Za-z]:[/\\] || "$1" == \\\\* ||
+       "$1" =~ ^/[A-Za-z]:/ || "$1" =~ ^file:///[A-Za-z]:/ ]]
+}
+
+check_args() {
+    local arg
+    for arg in "$@"; do
+        [[ "$arg" != --to ]] || die "--to is not supported; put the destination last"
+        [[ "$arg" != *[[:cntrl:]]* ]] || die "an argument has a control character"
+    done
+}
+
+# The fallback is typed in Windows PowerShell on the laptop.
+ps_quote() { local value="${1//\'/\'\'}"; printf "'%s'" "$value"; }
 
 # The file a FILE argument names: as given if absolute or found from here,
 # else the first DL_PATH directory that has it.
@@ -87,7 +109,7 @@ stage() {
     printf '%s/%s\n' "${dir##*/}" "$name"
 }
 
-# Set WezTerm's user variable VAR to STAGED (dl_fetch: save it to Downloads;
+# Set WezTerm's user variable VAR (dl_fetch: save it to the chosen folder;
 # dl_config: offer it as the config). To the terminal itself when there is one,
 # so dl's stdout stays clean for pipes.
 signal() {
@@ -124,31 +146,10 @@ free_name() {
     printf '%s\n' "$path"
 }
 
-# up [WINPATH [DEST]]: ask WezTerm for a file from the laptop; see the header.
-upload() {
-    local src="" dest="." dir name="" slot status shown keep_umask target
+# One confirmed file per private slot. A later cancellation stops the batch.
+upload_one() {
+    local src="$1" dir="$2" name="$3" slot status shown keep_umask target
     local -a files=()
-    case $# in
-        0) ;;
-        1) src="$1" ;;
-        2) src="$1" dest="$2" ;;
-        *) die "usage: up [WINDOWS-PATH [DEST]]" ;;
-    esac
-    [[ "$src" != *[[:cntrl:]]* ]] || die "the Windows path has a control character"
-    # An unquoted ~/x reaches here as this machine's $HOME/x; ~ is Windows' home.
-    local tilde='~'
-    [[ "$src" == "$HOME"/* ]] && src="$tilde/${src#"$HOME"/}"
-    # DEST is a directory, which keeps the file's name, or a new name in one.
-    if [[ -d "$dest" ]]; then
-        dir="$dest"
-    elif [[ "$dest" == */ ]]; then
-        die "$dest: no such directory"
-    else
-        dir="$(dirname -- "$dest")" name="$(basename -- "$dest")"
-        [[ -d "$dir" ]] || die "$dir: no such directory"
-    fi
-    [[ -w "$dir" ]] || die "$dir: not writable"
-    dir="$(cd -- "$dir" && pwd)"
     keep_umask="$(umask)"
     umask 077
     prune "$UP_DIR"
@@ -181,6 +182,48 @@ upload() {
     # The mode a new file gets here, as cp would give it.
     chmod "$(printf '%o' $(( 0666 & ~8#$keep_umask )))" -- "$target"
     echo "up: saved $target ($(human_size "$target"))" >&2
+    rm -rf -- "$slot"
+    trap - EXIT INT TERM HUP
+    umask "$keep_umask"
+}
+
+upload() {
+    local dest="." dir name="" src
+    local -a sources=("$@")
+    check_args "$@"
+    if (( $# == 0 )); then
+        sources=("")  # Only bare up opens the laptop picker.
+    else
+        if ! windows_path "${sources[-1]}"; then
+            dest="${sources[-1]}"
+            unset 'sources[-1]'
+        fi
+        (( ${#sources[@]} > 0 )) || die "at least one Windows source is required; use bare up for the picker"
+        for src in "${sources[@]}"; do
+            windows_path "$src" || die "source must be a full Windows path: $src"
+        done
+    fi
+    if [[ -d "$dest" ]]; then
+        dir="$dest"
+    elif (( ${#sources[@]} > 1 )); then
+        die "multiple files need a destination directory: $dest"
+    elif [[ "$dest" == */ ]]; then
+        die "$dest: no such directory"
+    else
+        dir="$(dirname -- "$dest")" name="$(basename -- "$dest")"
+        [[ -d "$dir" ]] || die "$dir: no such directory"
+    fi
+    [[ -w "$dir" ]] || die "$dir: not writable"
+    dir="$(cd -- "$dir" && pwd)"
+    # SSH reports the configured laptop via LC_TAFK_WEZTERM; TERM_PROGRAM is
+    # not normally forwarded, and inside tmux it can name tmux instead.
+    if [[ "${TERM_PROGRAM:-}" != WezTerm && -z "${LC_TAFK_WEZTERM:-}" ]]; then
+        for src in "${sources[@]}"; do
+            printf 'up: from the laptop instead: scp %s %s\n' "$(ps_quote "${src:-FILE}")" "$(ps_quote "$host:$dir/$name")" >&2
+        done
+        return
+    fi
+    for src in "${sources[@]}"; do upload_one "$src" "$dir" "$name"; done
 }
 
 host="$(hostname -s 2>/dev/null || hostname)"
@@ -214,11 +257,23 @@ case "${1:-}" in
         ;;
 esac
 
-for arg in "$@"; do
+check_args "$@"
+windir=""
+files=("$@")
+if windows_path "${files[-1]}"; then
+    windir="${files[-1]}"
+    unset 'files[-1]'
+fi
+(( ${#files[@]} > 0 )) || die "at least one host file is required before the Windows destination"
+for arg in "${files[@]}"; do
     file="$(resolve "$arg")"
     staged="$(stage "$file")"
-    signal dl_fetch "$staged"
-    echo "dl: sent ${staged#*/} ($(human_size "$file")) to WezTerm's Downloads; without WezTerm: scp $host:$STAGE_REL/$staged ." >&2
+    signal dl_fetch "$staged${windir:+$'\n'$windir}"
+    if [[ -n "$windir" ]]; then
+        echo "dl: sent ${staged#*/} ($(human_size "$file")) to WezTerm's $windir; without WezTerm: scp $(ps_quote "$host:$STAGE_REL/$staged") $(ps_quote "$windir")" >&2
+    else
+        echo "dl: sent ${staged#*/} ($(human_size "$file")) to WezTerm's Downloads; without WezTerm: scp $host:$STAGE_REL/$staged ." >&2
+    fi
     # One fetch at a time reads more clearly in WezTerm's notifications.
-    [[ "$arg" == "${*: -1}" ]] || sleep 0.2
+    [[ "$arg" == "${files[-1]}" ]] || sleep 0.2
 done
