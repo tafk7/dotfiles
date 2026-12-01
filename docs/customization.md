@@ -330,15 +330,19 @@ accepts as the account, whatever the repository.
 ## WezTerm download folders
 
 `DL_DEST` is your default download folder; nil uses Windows' Downloads known
-folder. Plain `dl` saves there without a question. A supplied destination in
-that folder also saves directly. Other destinations must be within your
+folder. Plain `dl` saves there without a question. Both Windows Downloads
+and a configured `DL_DEST`, including their subfolders, remain trusted:
+explicit saves there skip the document filename checks and question.
+Other destinations must be within your
 Desktop, Documents, Pictures, Videos or Music known folders, or inside a root
 you add to `DL_FOLDERS`. Windows resolves the known folders on the laptop,
 so a Desktop or Documents folder redirected into OneDrive counts. A known
 folder redirected onto a network share is skipped, without preventing saves
 to Downloads or the other allowed local folders. Folder resolution runs once
-per batch. Plain downloads use one PowerShell process, and an approved
-document download uses two; native short-name expansion runs only for paths
+per batch. Large batches save in chunks with command lines below 24,000
+characters. Plain downloads use one PowerShell process per chunk; document
+downloads use one preflight plus one process per saved chunk, with one question
+for the entire batch; native short-name expansion runs only for paths
 containing `~`.
 
 For example, your `%USERPROFILE%\.wezterm.local.lua` can include:
@@ -360,7 +364,9 @@ folder get one question for the whole batch. Plain downloads continue while
 a question waits. Esc cancels the batch. Opening another transfer or settings
 question in that window cancels the unanswered question first and reports
 which download files were not saved, or immediately tells the host to cancel
-an upload. Other windows keep their own questions.
+an upload. Other windows keep their own questions. Answering a replaced or
+already answered question produces a toast explaining that nothing was saved
+or sent. All host-triggered confirmations start with Cancel.
 
 Everywhere outside Downloads/`DL_DEST`, `dl` refuses any path component or
 file name starting with `.`, the Documents `WindowsPowerShell` and `PowerShell`

@@ -46,7 +46,7 @@ class Transfers(unittest.TestCase):
             env.pop("TERM_PROGRAM", None)
         elif laptop == "ssh":
             env.pop("TERM_PROGRAM", None)
-            env["LC_TAFK_WEZTERM"] = "123456abcdef"
+            env.setdefault("LC_TAFK_WEZTERM", "123456abcdef")
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             process = subprocess.Popen(["setsid", "-w", ROOT / "bin/up", *args],
                                        cwd=self.work, env=env, stdout=out, stderr=err)
@@ -201,6 +201,24 @@ class Transfers(unittest.TestCase):
         self.assertIn("quote", error)
         self.assertIn("drop", error)
         self.assertNotIn("bare up", error)
+
+    def test_laptop_revision_mismatch_warns_for_download_and_upload(self):
+        revision = re.search(r"local CONFIG_REVISION = '([0-9a-f]+)'", (ROOT / "configs/wezterm.lua").read_text())[1]
+        for laptop_revision in ["old123", revision]:
+            with self.subTest(revision=laptop_revision):
+                self.env["LC_TAFK_WEZTERM"] = laptop_revision
+                result = self.run_dl("a", "b")
+                self.assertEqual(result.returncode, 0)
+                rc, requests, error = self.upload("C:/a.txt", laptop="ssh")
+                self.assertEqual(rc, 0, error)
+                for command, text in [("dl", result.stderr.decode()), ("up", error)]:
+                    with self.subTest(command=command):
+                        if laptop_revision != revision:
+                            self.assertIn("WezTerm config is older", text)
+                            self.assertIn("dl --wezterm", text)
+                            self.assertIn("palette", text)
+                        else:
+                            self.assertNotIn("WezTerm config is older", text)
 
     def test_stripped_download_destination_message(self):
         result = self.run_dl("a", "C:UsersyouDesktop")

@@ -36,7 +36,7 @@ return function(script, context)
     path, root = path:lower(), root:lower()
     return path == root or path:sub(1, #root + 1) == root .. '\\'
   end
-  if script:find('$approved = $false', 1, true) and not within(dir, default) then
+  if script:find('$approved = $false', 1, true) and not within(dir, default) and not (script:find('Test-DownloadWithin $dir $downloads', 1, true) and within(dir, canonical(context.known.Downloads or 'C:\\Users\\you\\Downloads'))) then
     local rows = {}
     for _, label in ipairs { 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music' } do
       local path = context.known[label] or ('C:\\Users\\you\\' .. label)
@@ -52,12 +52,14 @@ return function(script, context)
     commands[suffix] = command
   end
   local staged, names, output = array('staged'), array('names'), {}
+  if script:find('\"DIRECT`t$dir\"', 1, true) then table.insert(output, 'DIRECT\t' .. dir) end
   local remote = literals(assert(script:match('%$remote = (.-) %+ %$staged%[%$index%]')))[1]
   for index, path in ipairs(staged) do
     local temp = context.temp
     local f = assert(io.open(temp, 'wb')); f:close()
     local function fail(error_text)
       os.remove(temp)
+      if script:find('\"FAILED`t$index\"', 1, true) then table.insert(output, 'FAILED\t' .. (index - 1)) end
       return false, table.concat(output, '\r\n'), error_text
     end
     local local_path = temp

@@ -15,7 +15,7 @@ local function has(a, v) for _, x in ipairs(a) do if x == v then return true end
 local calls, toasts, handlers, actions, pasted, config, dead, bad_path, route, die_on_operation
 local resolved_path, master_path, configured_distro, default_distro, child_failure
 local download_mock = dofile(arg[0]:gsub('wezterm%-ssh.lua$', 'wezterm-download-mock.lua'))
-local folder_failure, move_failure
+local folder_failure, move_failure, fail_file
 local temp_path, canonical_paths, known_paths, status_payloads
 local foreground, procs, lookups   -- a reported foreground other than argv; pid -> process info
 local argv = { 'wsl.exe', '-d', 'Ubuntu', '--exec', 'ssh', '-tA', 'dev' }
@@ -35,7 +35,7 @@ end
 local function reset(selected, overrides, distro)
   route, calls, toasts, handlers, actions, dead, bad_path, pasted = selected, {}, {}, {}, {}, false, false, nil
   die_on_operation, child_failure = nil, nil
-  folder_failure, move_failure = nil, nil
+  folder_failure, move_failure, fail_file = nil, nil, nil
   temp_path, canonical_paths, known_paths, status_payloads = 'C:\\Temp\\dl.tmp', {}, {}, {}
   foreground, procs, lookups = nil, {}, 0
   configured_distro, default_distro = distro, 'Ubuntu'
@@ -73,6 +73,7 @@ local function reset(selected, overrides, distro)
         if a[#a] == 'bash -lc "dl --wezterm-config"' then return true, 'login banner\n123456abcdef/wezterm.lua\n', '' end
         return true, '/home/you/.cache/wezterm-paste\n', ''
       elseif tool == 'scp' then
+        if fail_file and a[#a - 1]:sub(-#fail_file - 1) == '/' .. fail_file then return false, '', 'Access denied' end
         if a[#a]:find('/.status', 1, true) then
           local native = a[#a - 1]:gsub('^/drives/(%a)/', function(drive) return drive:upper() .. ':/' end):gsub('/', '\\')
           local file = assert(io.open(native, 'rb')); table.insert(status_payloads, file:read('*a')); file:close()
@@ -179,6 +180,117 @@ local function transport_calls()
     end
   end
   return result
+end
+
+if os.getenv('WEZTERM_TRANSFER_ROUND3') == '1' then
+  local failures = {}
+  local function check(label, fn)
+    local ok, why = pcall(fn)
+    print(label .. ': ' .. (ok and 'PASS' or ('FAIL: ' .. tostring(why))))
+    if not ok then table.insert(failures, label) end
+  end
+  local function scps()
+    local result = {}; for _, call in ipairs(calls) do if executable(call) == 'scp' then table.insert(result, call) end end
+    return result
+  end
+  local function large_batch(dest)
+    local rows = { 'batch', dest or '' }
+    for index = 1, 1000 do table.insert(rows, ('123456abcdef/%04d-abcdefghijklmnopqrstuv.txt'):format(index)) end
+    event('dl_fetch', table.concat(rows, '\n'))
+  end
+  local function command_length(call)
+    local n = #call - 1
+    for _, value in ipairs(call) do
+      n = n + #value:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1') + 2
+    end
+    return n
+  end
+  argv = { 'ssh.exe', 'dev' }
+  for _, dest in ipairs { '', 'C:/Users/you/Desktop' } do
+    check('1000 files bounded commands, one batch question ' .. dest, function()
+      reset('windows'); large_batch(dest)
+      if dest ~= '' then eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'yes') else eq(#actions, 0) end
+      local seen = {}; for _, call in ipairs(scps()) do seen[call[#call - 1]] = true end
+      eq(#scps(), 1000)
+      local saved = 0; for _, toast in ipairs(toasts) do if toast:find('Saved ', 1, true) then saved = saved + 1 end end
+      eq(saved, 1000)
+      for index = 1, 1000 do assert(seen[('dev:.cache/dl/123456abcdef/%04d-abcdefghijklmnopqrstuv.txt'):format(index)]) end
+      local count = 0
+      for _, call in ipairs(calls) do if executable(call) == 'powershell.exe' then
+        count = count + 1; assert(command_length(call) <= 24000, 'oversized native command: ' .. command_length(call))
+      end end
+      assert(count > 1 and count < 10)
+    end)
+  end
+  check('up confirmation cancel first', function()
+    reset('windows'); event('up_request', '123456abcdef\n\ndev:/tmp/')
+    -- Named paths show a confirmation; the picker is separately consented.
+    local path = 'C:\\Users\\you\\Downloads\\report.txt'; local file = assert(io.open(path, 'wb')); file:write('x'); file:close()
+    event('up_request', '123456abcdee\n' .. path .. '\ndev:/tmp/')
+    eq(actions[#actions].arg.choices[1].id, 'no'); os.remove(path)
+  end)
+  check('host config replacement cancel first', function()
+    reset('windows'); event('dl_config', '123456abcdef/wezterm.lua')
+    eq(actions[1].arg.choices[1].id, 'no')
+  end)
+  check('download confirmation cancel first retained', function()
+    reset('windows'); event('dl_fetch', '123456abcdef/a.txt\nC:/Users/you/Desktop')
+    eq(actions[1].arg.choices[1].id, 'no')
+  end)
+  check('replaced question stale answer explains no action', function()
+    reset('windows'); event('dl_fetch', '123456abcdef/a.txt\nC:/Users/you/Desktop')
+    local old = actions[1].arg.action.callback
+    event('dl_fetch', '123456abcdef/b.txt\nC:/Users/you/Desktop')
+    local before = #toasts
+    old(window, setmetatable({}, { __index = pane }), 'yes')
+    eq(#toasts, before + 1); assert(toasts[#toasts]:find('nothing', 1, true)); eq(#scps(), 0)
+  end)
+  for _, name in ipairs { 'run.ps1', '.hidden', 'desktop.ini' } do
+    check('Downloads also trusted with DL_DEST ' .. name, function()
+      reset('windows', { DL_DEST = 'D:/Incoming' })
+      event('dl_fetch', '123456abcdef/' .. name .. '\nC:/Users/you/Downloads/sub')
+      eq(#actions, 0); eq(#scps(), 1); assert(toasts[1]:find('Saved', 1, true))
+    end)
+  end
+  check('partial batch failure identifies file and skipped count', function()
+    reset('windows'); fail_file = 'b.txt'
+    event('dl_fetch', 'batch\n\n123456abcdef/a.txt\n123456abcdef/b.txt\n123456abcdef/c.txt\n123456abcdef/d.txt')
+    eq(#scps(), 2); assert(toasts[1]:find('Saved', 1, true))
+    local error_text = toasts[#toasts]
+    assert(error_text:find('b.txt', 1, true), error_text)
+    assert(error_text:find('2 files not attempted', 1, true), error_text)
+  end)
+  check('failure in first chunk leaves later chunks unattempted', function()
+    reset('windows'); fail_file = '0002-abcdefghijklmnopqrstuv.txt'; large_batch()
+    eq(#scps(), 2); assert(toasts[#toasts]:find('998 files not attempted', 1, true))
+  end)
+  assert(#failures == 0, table.concat(failures, '\n')); return
+end
+
+if os.getenv('WEZTERM_LEGACY_UPDATE') == '1' then
+  local new = assert(io.open(arg[2], 'rb')); local expected = new:read('*a'); new:close()
+  local original_run
+  local function prepare()
+    reset('windows')
+    original_run = package.loaded.wezterm.run_child_process
+    package.loaded.wezterm.run_child_process = function(call)
+      local ok, out, err = original_run(call)
+      if executable(call) == 'scp' and call[#call - 1]:find('wezterm.lua', 1, true) then
+        local f = assert(io.open('C:\\Temp\\.wezterm.lua.new', 'wb')); f:write(expected); f:close()
+      end
+      return ok, out, err
+    end
+  end
+  local function installed()
+    local f = assert(io.open('C:\\Temp\\.wezterm.lua', 'rb')); local actual = f:read('*a'); f:close()
+    eq(actual, expected)
+  end
+  argv = { 'ssh.exe', 'dev' }
+  prepare(); event('dl_config', os.getenv('DOTFILES_LEGACY_CONFIG_REQUEST') or '123456abcdef/wezterm.lua')
+  eq(#actions, 1); actions[1].arg.action.callback(window, pane, 'yes'); installed()
+  print('old config receives dl --wezterm single request: PASS')
+  prepare(); update(); installed()
+  print('old config palette fetches new config: PASS'); return
 end
 
 if os.getenv('WEZTERM_TRANSFER_ROUND2') == '1' then

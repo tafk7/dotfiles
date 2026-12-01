@@ -207,16 +207,21 @@ yo <command>              # print output and copy it to the clipboard
 - **Downloads:** `dl FILE... [WINDIR]` on the host saves files to your Windows
   Downloads folder through WezTerm. A last Windows-shaped argument selects a
   different folder: `dl a.pdf b.csv 'C:\Users\you\Desktop'`. WezTerm asks
-  before writing outside Downloads (or your `DL_DEST`). The other destination
+  before writing outside both Downloads and your configured `DL_DEST`.
+  The other destination
   must be in your laptop's Desktop, Documents, Pictures, Videos or Music,
   including subfolders and OneDrive redirects, or in a folder you list under
   `DL_FOLDERS` in [your local settings](docs/customization.md#wezterm-download-folders).
-  Each multi-file download to another folder gets one question for the batch.
+  Update the laptop's WezTerm config first, then the matching host scripts.
+  A mismatched forwarded config revision warns you to update via the palette
+  or `dl --wezterm`; config updates use the single-file protocol older copies
+  understand. Each multi-file download to another folder gets one question
+  for the batch; large saves run in bounded chunks.
   Opening another transfer or settings question cancels the unanswered one;
   an upload cancellation returns to the host immediately. Plain downloads
   continue while a question waits.
-  Outside Downloads it refuses dot names, executable/script files, `desktop.ini` and PowerShell
-  profile folders. System/startup folders, junctions/symlinks, mount points,
+  Outside both Downloads and `DL_DEST`, it refuses dot names, executable/script
+  files, `desktop.ini` and PowerShell profile folders. System/startup folders, junctions/symlinks, mount points,
   drive roots and network/device paths are always refused.
   It fetches with scp from the tab's
   SSH host (so plain `ssh <host>` must log in without a prompt, as for

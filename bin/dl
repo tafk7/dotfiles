@@ -49,6 +49,22 @@ die() { echo "dl: $*" >&2; exit 1; }
 
 usage() { sed -n '2,15s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
+# A forwarded revision lets us catch a laptop that cannot understand the
+# current transfer protocol. Keep the config-update path independent of it.
+warn_old_config() {
+    [[ -n "${LC_TAFK_WEZTERM:-}" ]] || return 0
+    local line revision=""
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^local\ CONFIG_REVISION\ =\ \'([a-f0-9]+)\' ]]; then
+            revision="${BASH_REMATCH[1]}"
+            break
+        fi
+    done < "$SCRIPT_DIR/../configs/wezterm.lua"
+    if [[ -n "$revision" && "$LC_TAFK_WEZTERM" != "$revision" ]]; then
+        echo "${1:-dl}: the laptop's WezTerm config is older; update it first with the palette or dl --wezterm" >&2
+    fi
+}
+
 # A full Windows path, independent of whether it is a file or directory.
 # UNC is classified here; the laptop refuses network and device paths.
 windows_path() {
@@ -254,6 +270,7 @@ upload() {
         done
         return
     fi
+    warn_old_config up
     for src in "${sources[@]}"; do upload_one "$src" "$dir" "$name"; done
 }
 
@@ -296,6 +313,7 @@ if windows_path "${files[-1]}"; then
     unset 'files[-1]'
 fi
 (( ${#files[@]} > 0 )) || die "at least one host file is required before the Windows destination"
+warn_old_config dl
 resolved_files=() staged_files=()
 for arg in "${files[@]}"; do
     file="$(resolve "$arg")"

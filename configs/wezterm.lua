@@ -199,7 +199,9 @@ local function input_selector(window, pane, options, answer, cancel)
   local question = { cancel = cancel }
   pending_questions[key] = question
   options.action = wezterm.action_callback(function(_, _, id)
-    if pending_questions[key] ~= question then return end
+    if pending_questions[key] ~= question then
+      return window:toast_notification('WezTerm', 'That question was replaced or already answered; nothing was saved or sent.', nil, 8000)
+    end
     pending_questions[key] = nil
     answer(id)
   end)
@@ -208,10 +210,11 @@ end
 
 -- InputSelector renders the description as one truncated row. Give every
 -- setting its own visible row, wrapping long paths to the window's columns.
-local function confirm_settings(window, pane, description, yes, no, values, details, answer)
+local function confirm_settings(window, pane, description, yes, no, values, details, answer, cancel_first)
   local columns = pane and pane.get_dimensions and pane:get_dimensions().cols or 80
   local width = math.max(1, columns - 6)
   local choices = { { id = 'yes', label = yes }, { id = 'no', label = no } }
+  if cancel_first then choices[1], choices[2] = choices[2], choices[1] end
   local function add(text)
     local row = ''
     local function emit()
@@ -298,7 +301,7 @@ end)
 -- This file's revision. With `SendEnv LC_TAFK_WEZTERM` in the Windows ssh
 -- config's Host block, `dotfiles verify` on the host says when this copy is
 -- out of date and needs copying again.
-local CONFIG_REVISION = 'b4dffb173333'
+local CONFIG_REVISION = '5cc360fdb5ce'
 config.set_environment_variables = { LC_TAFK_WEZTERM = CONFIG_REVISION }
 if SSH_ROUTE == 'wsl' then
   local wslenv = os.getenv('WSLENV') or ''
@@ -880,18 +883,32 @@ end
 
 local function ps_literal(value) return "'" .. value:gsub("'", "''") .. "'" end
 local function plain_error(text) return (text or ''):match('[^\r\n]+') or 'Windows operation failed' end
-local function powershell(script)
-  local ran, ok, out, err = pcall(wezterm.run_child_process, {
+local function powershell_argv(script)
+  return {
     'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; try { " .. script
       .. ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
-  })
+  }
+end
+local function powershell(script)
+  local ran, ok, out, err = pcall(wezterm.run_child_process, powershell_argv(script))
   if not ran then return false, '', plain_error(ok) end
   return ok, (out or ''):gsub('[\r\n]+$', ''), plain_error(err)
 end
 
+-- Count the quoted Windows argv, conservatively using UTF-8 byte lengths
+-- (never fewer than UTF-16 units). Leave room below CreateProcess's limit.
+local function powershell_length(script)
+  local argv = powershell_argv(script)
+  local size = #argv - 1
+  for _, value in ipairs(argv) do
+    size = size + #value:gsub('(\\*)"', '%1%1\\"'):gsub('(\\+)$', '%1%1') + 2
+  end
+  return size
+end
+
 -- All native checks share the same process with a direct save. A document
--- destination returns a plan for confirmation, then uses one save process.
+-- destination returns a plan for confirmation, then saves in bounded chunks.
 local DOWNLOAD_DIRECTORY_SCRIPT = [=[
 function Resolve-DownloadDirectory([string] $path) {
   if ($path -notmatch '^[A-Za-z]:[\\/]') { throw 'Network and device paths are refused' };
@@ -1070,11 +1087,11 @@ local function download_staged(window, pane, value)
     local arguments = {}; for i = 2, #argv do table.insert(arguments, argv[i]) end
     return 'Invoke-DownloadTool ' .. ps_literal(argv[1]) .. ' (' .. ps_array(arguments) .. ' + ' .. suffix .. ')'
   end
-  local function script(dest, approved)
+  local function script(dest, approved, chunk_staged, chunk_names)
     local text = DOWNLOAD_DIRECTORY_SCRIPT .. DOWNLOAD_TOOL_SCRIPT
       .. '$default = ' .. ps_literal(default or '') .. '; $requested = ' .. ps_literal(dest or '')
-      .. '; $approved = ' .. (approved and '$true' or '$false') .. '; $staged = ' .. ps_array(staged)
-      .. '; $names = ' .. ps_array(names) .. '; $roots = ' .. ps_array(DL_FOLDERS or {}) .. '; '
+      .. '; $approved = ' .. (approved and '$true' or '$false') .. '; $staged = ' .. ps_array(chunk_staged)
+      .. '; $names = ' .. ps_array(chunk_names) .. '; $roots = ' .. ps_array(DL_FOLDERS or {}) .. '; '
     if not approved then text = text .. [=[
 if (!$default) {
   $shell = New-Object -ComObject Shell.Application;
@@ -1084,7 +1101,15 @@ if (!$default) {
 $default = Resolve-DownloadDirectory $default;
 $dir = $default;
 if ($requested) { $dir = Resolve-DownloadDirectory $requested };
-if (!(Test-DownloadWithin $dir $default)) {
+$direct = Test-DownloadWithin $dir $default;
+if (!$direct) {
+  try {
+    $shell = New-Object -ComObject Shell.Application;
+    $downloads = Resolve-DownloadDirectory ($shell.Namespace('shell:Downloads').Self.Path);
+    $direct = Test-DownloadWithin $dir $downloads
+  } catch { $direct = $false }
+};
+if (!$direct) {
   $folders = @{};
   foreach ($entry in @(@('Desktop','DesktopDirectory'), @('Documents','MyDocuments'),
                       @('Pictures','MyPictures'), @('Videos','MyVideos'), @('Music','MyMusic'))) {
@@ -1103,6 +1128,7 @@ if (!(Test-DownloadWithin $dir $default)) {
 ]=]
     else text = text .. '$dir = Resolve-DownloadDirectory $requested; ' end
     return text .. [=[
+"DIRECT`t$dir";
 for ($index = 0; $index -lt $staged.Count; $index++) {
   $temp = $null;
   try {
@@ -1125,23 +1151,52 @@ for ($index = 0; $index -lt $staged.Count; $index++) {
         $candidate = Join-Path $dir ($stem + ' (' + $n + ')' + $ext); $n++
       }
     }
-  } finally { if ($temp -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+  } catch { "FAILED`t$index"; throw }
+  finally { if ($temp -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 ]=]
   end
-  local function run(dest, approved)
+  local function run_chunk(first, dest, approved)
+    local chunk_staged, chunk_names, command, last = {}, {}, nil, first - 1
+    for index = first, #names do
+      table.insert(chunk_staged, staged[index]); table.insert(chunk_names, names[index])
+      local candidate = script(dest, approved, chunk_staged, chunk_names)
+      if powershell_length(candidate) > 24000 then
+        table.remove(chunk_staged); table.remove(chunk_names); break
+      end
+      command, last = candidate, index
+    end
+    if not command then say('Download command is too long for ' .. names[first]); return end
     if not host_ready(window, host) then return end
-    local ok, out, err = powershell(script(dest, approved))
-    -- A partially completed batch still reports each successful save.
+    local ok, out, err = powershell(command)
+    -- Successful earlier files remain saved when a later file fails.
     for saved in out:gmatch('SAVED\t([^\r\n]+)') do say('Saved ' .. saved) end
     if not ok then
-      if host_ready(window, host) then say('Download failed: ' .. err) end
+      if host_ready(window, host) then
+        local failed = tonumber(out:match('FAILED\t(%d+)'))
+        if failed then
+          local index = first + failed
+          say('Download failed for ' .. names[index] .. ': ' .. err .. '; ' .. (#names - index) .. ' files not attempted.')
+        elseif first > 1 then
+          say('Download failed before ' .. names[first] .. ': ' .. err .. '; ' .. (#names - first + 1) .. ' files not attempted.')
+        else say('Download failed: ' .. err) end
+      end
       return
     end
-    if out:match('ASK\t') then return out end
+    return { last = last, plan = out:match('ASK\t') and out,
+      dest = out:match('DIRECT\t([^\r\n]+)') }
   end
-  local plan = run(requested, false)
-  if not plan then return end
+  local function save_chunks(first, dest)
+    while first <= #names do
+      local result = run_chunk(first, dest, true)
+      if not result then return end
+      first = result.last + 1
+    end
+  end
+  local result = run_chunk(1, requested, false)
+  if not result then return end
+  if not result.plan then return save_chunks(result.last + 1, result.dest) end
+  local plan = result.plan
   local dest = plan:match('ASK\t([^\r\n]+)')
   dest, why = windows_local_path(dest or '')
   if not dest then return say(why) end
@@ -1164,7 +1219,7 @@ for ($index = 0; $index -lt $staged.Count; $index++) {
       description = 'A program on the host asked to save these files here. Save them?', choices = choices,
     }, function(answer)
       if answer == 'path' or answer == 'file' then return show() end
-      if answer == 'yes' then run(dest, true) else cancel() end
+      if answer == 'yes' then save_chunks(1, dest) else cancel() end
     end, cancel)
   end
   show()
@@ -1242,7 +1297,7 @@ local function install_config(window, pane, host, staged, ask)
   confirm_settings(window, pane,
     needs_local and 'Replace config and save settings? Review the rows below.' or 'Replace config? Review the rows below.',
     needs_local and 'Yes: replace config and save .wezterm.local.lua' or 'Yes: replace config (keep .bak)',
-    'No: keep current config', needs_local and settings or nil, details,
+    'Cancel: keep current config', needs_local and settings or nil, details,
     function(yes)
       if yes then
         local err = needs_local and save_local_settings(settings)
@@ -1252,7 +1307,7 @@ local function install_config(window, pane, host, staged, ask)
         os.remove(new)
         say('Kept the current config (' .. CONFIG_REVISION .. ').')
       end
-    end)
+    end, true)
 end
 
 -- `dl --wezterm` on the host: dl_config names the staged configs/wezterm.lua.
@@ -1422,8 +1477,8 @@ local function upload_requested(window, pane, value)
     title = 'Upload to ' .. host,
     description = ('Send %s (%s) to %s?'):format(path, human_size(size), dest),
     choices = {
-      { id = 'yes', label = 'Send it' },
       { id = 'no', label = 'Cancel' },
+      { id = 'yes', label = 'Send it' },
     },
   }, function(answer)
     if answer == 'yes' then send(path) else cancel() end
