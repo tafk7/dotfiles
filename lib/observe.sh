@@ -40,6 +40,7 @@ component_want() {
         nvm) printf 'version:%s\n' "$NVM_VERSION" ;;
         node) printf 'version:%s (npm %s)\n' "$(versions_field node want | sed 's/^v//')" "$(versions_field npm want any)" ;;
         rust) printf 'version:%s\n' "$(versions_field rust want any)" ;;
+        elan) printf 'version:%s\n' "$(versions_field elan want | sed 's/^v//')" ;;
         aws-cli) printf 'version:%s\n' "$(versions_field aws-cli want)" ;;
         sbx) printf 'apt:%s\n' "$SBX_VERSION" ;;
         *) printf -- '-\n' ;;

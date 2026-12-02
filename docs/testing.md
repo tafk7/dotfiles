@@ -50,7 +50,8 @@ or first-prompt rendering. Don't run them concurrently with other tests.
 
 - **Ubuntu (CI):** the full suite plus syntax and shellcheck. A clean
   `ubuntu:24.04` container runs the real `--bash` installer as a non-root user,
-  and 22.04, 24.04, and 26.04 containers each run the dry-run safety test.
+  then installs pinned elan and checks its PATH in a cleared Bash login shell;
+  22.04, 24.04, and 26.04 containers each run the dry-run safety test.
 - **aarch64:** registry checks on x86 runners report `selection-only`.
   `tests/eget-selection.py` replays eget's asset selection for every
   `eget.toml` entry on both architectures against recorded asset lists in

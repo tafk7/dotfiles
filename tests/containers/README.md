@@ -5,6 +5,16 @@ Ubuntu, a real install, the real Claude Code and Codex CLIs. They need Docker, s
 they are not part of the hermetic suite; `tests/testbed-frame.py` (in the suite)
 checks the frame they run on without Docker.
 
+The network-enabled clean-install scenario also installs the pinned elan
+archive, checks `lake` on a cleared Bash login PATH, and runs verification.
+`tests/install-elan.sh` covers both shells, adoption and failures offline;
+`tests/lean-mathlib.sh` uses fake Git and Lake for every helper operation,
+concurrent installs and locked, idempotent removal of read-only builds.
+Real Mathlib cache downloads are deliberately outside the
+container suite because a full build is large and depends on a project-selected
+revision; an isolated manual probe can run `lean-mathlib install <revision>`
+with a temporary HOME and that home's `~/.elan/bin` on PATH.
+
 ```bash
 python3 tests/containers/run.py --list
 python3 tests/containers/run.py --out /tmp/testbed            # the quick scenarios, no network

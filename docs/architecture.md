@@ -202,7 +202,8 @@ advisory and do not make verification fail.
 ## Installation dimensions
 
 The cumulative package tiers are `config -> bash -> dev -> work`; work includes
-Docker, NVM and pinned Node, rustup and the pinned Rust toolchain, and, on
+Docker, NVM and pinned Node, rustup and the pinned Rust toolchain, elan for
+project-selected Lean toolchains, and, on
 native Ubuntu 24.04/26.04, local sbx/KVM readiness.
 A bundle installs what the platform supports and skips the rest; an explicit
 selection such as `--azure` fails where it does not apply. AI tools, RDP, Tailscale, and

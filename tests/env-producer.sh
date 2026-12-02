@@ -23,7 +23,7 @@ done
 printf 'export PROJECTS_DIRS="$HOME/mine"\nexport PATH="$HOME/machine-bin:$PATH"\n' > "$HOME/.shell.env"
 mkdir -p "$HOME/.shell.env.d"
 printf 'export PROJECTS_DIRS="$HOME/fragment-projects"\nexport PATH="$HOME/fragment-bin${PATH:+:$PATH}"\n' > "$HOME/.shell.env.d/10-machine.sh"
-mkdir -p "$HOME/go/bin" "$HOME/machine-bin"
+mkdir -p "$HOME/go/bin" "$HOME/machine-bin" "$HOME/.elan/bin"
 
 PRODUCED="$(EDITOR=bogus PAGER=most XDG_CONFIG_HOME="$TEST_ROOT/custom-config" env_produce "$ROOT")"
 [[ ! -e "$TEST_ROOT/direnv-ran" && ! -e "$TEST_ROOT/startup-ran" ]] || fail "the producer ran direnv or a user startup file"
@@ -36,6 +36,7 @@ segments="$(value PATH)"
     || fail "PATH segments: $segments"
 [[ "$segments" == "$HOME/fragment-bin:"* ]] || fail "the producer missed the fragment's PATH precedence: $segments"
 [[ ":$segments:" != *":/usr/bin:"* ]] || fail "the base PATH counted as dotfiles' segments: $segments"
+[[ ":$segments:" == *":$HOME/.elan/bin:"* ]] || fail "elan proxies absent from producer PATH: $segments"
 # Respected variables keep their inherited values, so none is published.
 ! grep -q '^-\?XDG_CONFIG_HOME' <<< "$PRODUCED" || fail "a respected variable was published"
 

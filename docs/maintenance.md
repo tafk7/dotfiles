@@ -75,7 +75,7 @@ those components and blocks one whose needs are not installed;
 To move a pin, find it with `bin/check-updates`, then run
 `dotfiles bump TOOL [VERSION]` and `dotfiles apply`. Bump has one handler per
 kind of pin, each using its source's own trust: GitHub releases and their
-published digests (eget tools, neovim, tmux, eget, nvm), nodejs.org's index
+published digests (eget tools, neovim, tmux, eget, nvm, elan), nodejs.org's index
 and `SHASUMS256.txt` with the bundled npm, Rust's channel manifest, the AWS
 CLI's signed archives, resolved commits (vim-plug and Neovim plugins), and the
 APT version Docker publishes for sbx. It checks both architectures before

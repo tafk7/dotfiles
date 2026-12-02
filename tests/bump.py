@@ -126,6 +126,23 @@ class BumpTests(unittest.TestCase):
         self.assertEqual(rows[('neovim', 'aarch64')][2:5], ['v0.13.0', 'neovim/neovim', 'nvim-linux-arm64.tar.gz'])
         self.assertEqual(rows[('neovim', 'x86_64')][7], 'version:0.13.0')
 
+    def test_elan_both_installer_archives(self):
+        assets = {f'elan-{arch}-unknown-linux-gnu.tar.gz': tarball({'elan-init': b'installer'})
+                  for arch in ('x86_64', 'aarch64')}
+        self.release('leanprover/elan', 'v4.99.0', days_ago(30), assets)
+        self.bump('elan', 'v4.99.0')
+        for arch in ('x86_64', 'aarch64'):
+            asset = f'elan-{arch}-unknown-linux-gnu.tar.gz'
+            self.assertEqual(self.lock()[('elan', arch)][2:],
+                             ['v4.99.0', 'leanprover/elan', asset, sha(assets[asset]), 'elan-init', 'version:4.99.0'])
+
+    def test_elan_missing_architecture_leaves_pin_intact(self):
+        self.release('leanprover/elan', 'v4.99.0', days_ago(30),
+                     {'elan-x86_64-unknown-linux-gnu.tar.gz': tarball({'elan-init': b'installer'})})
+        before = (self.repo / 'versions.lock').read_text()
+        self.bump('elan', 'v4.99.0', ok=False)
+        self.assertEqual((self.repo / 'versions.lock').read_text(), before)
+
     def test_node_takes_the_lts_and_its_bundled_npm(self):
         index = [{'version': 'v26.13.0', 'date': days_ago(30), 'lts': False, 'npm': '11.21.0'},
                  {'version': 'v24.31.0', 'date': days_ago(5), 'lts': 'Krypton', 'npm': '11.20.1'},

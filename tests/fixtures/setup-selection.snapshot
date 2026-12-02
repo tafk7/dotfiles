@@ -27,11 +27,11 @@ TIERS (cumulative - each tier includes all previous tiers):
 
     --work              Dev + local development and agent execution. Requires
                         sudo. Adds docker, sbx (native Ubuntu 24.04/26.04),
-                        nvm, node, rust, at the versions versions.lock pins;
-                        sbx brings KVM host access. Where sbx does not apply
-                        (WSL, 22.04) it is skipped and the rest installs. AI,
-                        Tailscale, RDP, and cloud CLIs stay orthogonal; leave
-                        AI off where an organization manages those CLIs.
+                        nvm, node, rust, elan, at the versions versions.lock
+                        pins; sbx brings KVM host access. Where sbx does not
+                        apply (WSL, 22.04) it is skipped and the rest installs.
+                        AI, Tailscale, RDP, and cloud CLIs stay orthogonal;
+                        leave AI off where an organization manages those CLIs.
 
     --full              Work tier plus the core AI CLIs. Requires sudo.
                         Equivalent to: --work --ai
@@ -305,9 +305,9 @@ Tier: work
 AI CLIs: none
 
 -- components
-bat btop delta direnv docker eget eza fd fzf gdu gh glow harper-ls lazygit neovim node nvm ripgrep rust sbx sd shellcheck starship tmux uv wsl2-ssh-agent zoxide zsh 
+bat btop delta direnv docker eget elan eza fd fzf gdu gh glow harper-ls lazygit neovim node nvm ripgrep rust sbx sd shellcheck starship tmux uv wsl2-ssh-agent zoxide zsh 
 -- install
-eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust
+eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust elan
 -- verify
 ubuntu-24.04 missing=none rc=0 probes=[curl git] applicable=[sbx] 
 ubuntu-24.04 missing=curl rc=1 probes=[curl] applicable=[] [ERROR] Required command not found: curl
@@ -363,9 +363,9 @@ Tier: work
 AI CLIs: core (claude, codex, opencode)
 
 -- components
-bat btop claude codex delta direnv docker eget eza fd fzf gdu gh glow harper-ls jq lazygit neovim node nvm opencode ripgrep rust sbx sd shellcheck starship tmux uv wsl2-ssh-agent zoxide zsh 
+bat btop claude codex delta direnv docker eget elan eza fd fzf gdu gh glow harper-ls jq lazygit neovim node nvm opencode ripgrep rust sbx sd shellcheck starship tmux uv wsl2-ssh-agent zoxide zsh 
 -- install
-eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust claude +settings +badge +badge-update codex +settings +badge +badge-update opencode +settings
+eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust elan claude +settings +badge +badge-update codex +settings +badge +badge-update opencode +settings
 -- verify
 ubuntu-24.04 missing=none rc=0 probes=[curl git] applicable=[sbx] 
 ubuntu-24.04 missing=curl rc=1 probes=[curl] applicable=[] [ERROR] Required command not found: curl
@@ -1236,9 +1236,9 @@ Tailscale: yes (--tail)
 Google Cloud CLI: yes (--gcloud)
 
 -- components
-bat btop claude codex delta direnv docker eget eza fd fzf gcloud gdu gh glow harper-ls jq lazygit neovim node nvm opencode ripgrep rust sbx sd shellcheck starship tailscale tmux uv wsl2-ssh-agent zoxide zsh 
+bat btop claude codex delta direnv docker eget elan eza fd fzf gcloud gdu gh glow harper-ls jq lazygit neovim node nvm opencode ripgrep rust sbx sd shellcheck starship tailscale tmux uv wsl2-ssh-agent zoxide zsh 
 -- install
-eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust claude +settings +badge +badge-update codex +settings +badge +badge-update opencode +settings tailscale +tailscaled gcloud
+eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust elan claude +settings +badge +badge-update codex +settings +badge +badge-update opencode +settings tailscale +tailscaled gcloud
 -- verify
 ubuntu-24.04 missing=none rc=0 probes=[curl git apt-get sudo] applicable=[sbx tailscale gcloud] 
 ubuntu-24.04 missing=curl rc=1 probes=[curl] applicable=[] [ERROR] Required command not found: curl
@@ -1356,9 +1356,9 @@ AI CLIs: claude codex
 Tailscale: yes (--tail)
 
 -- components
-bat btop claude codex delta direnv docker eget eza fd fzf gdu gh glow harper-ls jq lazygit neovim node nvm ripgrep rust sbx sd shellcheck starship tailscale tmux uv wsl2-ssh-agent zoxide zsh 
+bat btop claude codex delta direnv docker eget elan eza fd fzf gdu gh glow harper-ls jq lazygit neovim node nvm ripgrep rust sbx sd shellcheck starship tailscale tmux uv wsl2-ssh-agent zoxide zsh 
 -- install
-eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust claude +settings +badge +badge-update codex +settings +badge +badge-update tailscale +tailscaled
+eget[starship eza fzf zoxide delta btop gdu glow lazygit gh uv bat fd ripgrep direnv sd shellcheck harper-ls wsl2-ssh-agent jq] packages:dev tmux neovim packages:work docker +docker-access sbx +kvm +kits-builder nvm node +node-path rust elan claude +settings +badge +badge-update codex +settings +badge +badge-update tailscale +tailscaled
 -- verify
 ubuntu-24.04 missing=none rc=0 probes=[curl git apt-get sudo] applicable=[sbx tailscale] 
 ubuntu-24.04 missing=curl rc=1 probes=[curl] applicable=[] [ERROR] Required command not found: curl

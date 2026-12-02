@@ -79,6 +79,9 @@ if [[ -d "$HOME/.cargo" ]]; then
     [[ -d "$CARGO_HOME/bin" ]] && PATH="$CARGO_HOME/bin:$PATH"
 fi
 
+# Lean: elan proxies select each project's lean-toolchain.
+[[ -d "$HOME/.elan/bin" ]] && PATH="$HOME/.elan/bin:$PATH"
+
 # ==============================================================================
 # Tool-Specific Settings
 # ==============================================================================
