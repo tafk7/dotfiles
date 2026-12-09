@@ -99,14 +99,27 @@ viz publish DRAFT --to live --as NAME      # the draft's page.toml has a [live] 
 run = 'python3 build.py --out "$VIZ_OUT"'
 every = "5m"                  # 30s, 5m, 1h, 1d; at least 30s
 cwd = "~/viz/2026-11-20/NAME" # where the generator is; default: where viz publish ran
+links = ["details"]         # live pages this page links to, even before they are published
 ```
 
 Set `cwd` to the folder that holds the generator and its inputs, usually the draft's: the
 command runs there, and only what a browser reads is copied into `~/viz/live/NAME/`, never the
 generator (`*.py`) itself.
 
+Live pages can navigate to one another without fixing a host and port in the HTML.
+From a root HTML file, use `<a href="../details/#section">`: `../NAME/` and
+`../NAME/index.html` accept an optional fragment (the index form uses the usual
+`index.html` layout). The destination must be registered with `live` or named in
+`[live] links`. Names use letters, digits, `- _ .`, with no leading dot. Declare both
+directions when publishing a pair: an unpublished declared destination warns, so either
+page can be published first. A self-link uses the same forms. Relative loads from another
+page, query strings, other outside paths and links from nested HTML files are refused.
+
 - Publishing runs the collector once, in the foreground, and puts the page in place only when
   that run succeeds; a broken command fails then, with its output.
+- The first run and scheduled collection check generated relative links by the same rules as
+  publishing a draft. Errors name the file and link in the collector's log. A scheduled run
+  writes in place, so a failed check may describe output already served to the browser.
 - The collector runs with a bare environment (`HOME`, `USER`, a short `PATH` of
   `~/.local/bin` and the system directories, and a few more), not your shell's, and no ssh
   agent: a command that needs more sets it up itself. It also gets `VIZ_OUT` (the page's

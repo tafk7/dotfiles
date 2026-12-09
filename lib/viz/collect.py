@@ -42,11 +42,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import manifest
+from . import formats, manifest
 from .config import ROOT, STATE, die
 
 LIVE = ROOT / 'live'
-KEYS = {'run', 'cwd', 'every', 'timeout', 'paused'}
+KEYS = {'run', 'cwd', 'every', 'timeout', 'paused', 'links'}
 UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 SHORTEST = 30              # the shortest interval
 LONGEST_DEFAULT_TIMEOUT = 30 * 60
@@ -96,6 +96,7 @@ class Spec:
     cwd: str = ''        # as written ('~/src/proj'); '' runs in the page's folder
     entry: str = 'index.html'
     paused: bool = False
+    links: tuple[str, ...] = ()
 
     @property
     def out(self):
@@ -131,19 +132,26 @@ def spec(name, folder, data):
     paused = live.get('paused', False)
     if not isinstance(paused, bool):
         raise SpecError('[live] paused is true or false')
+    links = live.get('links', [])
+    if (not isinstance(links, list) or any(not isinstance(n, str) or not re.fullmatch(formats.LIVE_NAME, n)
+                                          for n in links)):
+        raise SpecError('[live] links takes a list of plain live page names (letters, digits, - _ .; '
+                        'no leading dot)')
     entry = data.get('entry') or 'index.html'
     if not isinstance(entry, str) or Path(entry).is_absolute() or '..' in Path(entry).parts:
         raise SpecError(f'entry {entry!r} is not a path inside the page')
     return Spec(name=name, folder=Path(folder), run=run, every=every, timeout=timeout, cwd=cwd, entry=entry,
-                paused=paused)
+                paused=paused, links=tuple(links))
 
 
-def table(run, every, cwd='', timeout=None):
+def table(run, every, cwd='', timeout=None, links=()):
     """A [live] table's text, as viz publish writes it: what it was given, then the other keys commented."""
     lines = ['[live]', f'run = {literal(run)}']
     if cwd:
         lines.append(f'cwd = {manifest.value(cwd)}')
     lines.append(f'every = {manifest.value(every)}')
+    if links:
+        lines.append(f'links = {manifest.value(list(links))}')
     default = short(min(seconds(every), LONGEST_DEFAULT_TIMEOUT))
     lines.append(f'timeout = {manifest.value(timeout)}' if timeout else
                  f'# timeout = "{default}"'.ljust(21) + '# default: the interval, at most 30m')
@@ -354,12 +362,41 @@ def run_logged(s, started=None, by='collect'):
         log.write(f'== {stamp(begin)} ({by}) {s.run}\n== in {s.workdir()}\n'.encode())
         log.flush()
         result, tail = run(s, log, started)
+        if result.ok:
+            try:
+                problems, notes = check_links(s)
+                for note in notes:
+                    log.write(f'viz: {note}\n'.encode())
+                if problems:
+                    result.error = 'generated page has invalid links:\n  ' + '\n  '.join(map(str, problems))
+            except (OSError, ValueError) as error:
+                result.error = f'cannot check generated links: {error}'
         end = time.time()
         log.write(f'== {stamp(end)} {result.describe(s)}\n'.encode())
     state = {'run': s.run, 'every': short(s.every), 'started': begin, 'finished': end,
              'seconds': round(result.seconds, 3), 'exit': result.exit, 'timed_out': result.timed_out,
              'error': result.error, 'ok': result.ok, 'by': by, 'outcome': result.describe(s)}
     return result, tail.decode(errors='replace'), state
+
+
+def link_policy(name, links=()):
+    """Live navigation allowed now, including this page and explicitly declared future pages."""
+    registered = {p.name for p in found() if isinstance(p, Spec)} | {name}
+    declared = set(links)
+    notes = [f'warning: live page {n} is not registered yet; publish it to make the link work'
+             for n in sorted(declared - registered)]
+    return formats.Policy(network=True, live_links=frozenset(registered | declared)), notes
+
+
+def check_links(s):
+    """Check generated files with the same relative-link rules used by draft bundling."""
+    policy, notes = link_policy(s.name, s.links)
+    checker = formats.html.Bundler(s.folder, policy)
+    for path in formats._walk(s.folder):
+        if path.is_file() and path.suffix.lower() in formats.html.TEXT_SUFFIXES:
+            rel = path.relative_to(s.folder).as_posix()
+            checker.links(rel, path.read_text(errors='surrogateescape'))
+    return checker.problems, notes
 
 
 @contextlib.contextmanager

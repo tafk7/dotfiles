@@ -94,7 +94,7 @@ An html page becomes one folder that loads nothing from outside itself:
 - Anything else loaded from outside (an API `fetch`, an unpinned script, an
   image URL) is refused, unless the target sets `network = true`. Links that
   navigate (`<a href>`) are fine.
-- Relative links must resolve inside the bundle.
+- Relative links must resolve inside the bundle, with the live navigation exception below.
 
 Downloads are cached in `~/.cache/viz/`, so bundling again needs no network.
 A pdf is copied as it is, once viz has seen it has pages; an svg is checked
@@ -142,11 +142,31 @@ cwd = "~/src/proj"                   # default: where viz publish ran
 every = "5m"                         # 30s, 5m, 1h, 1d; at least 30s
 timeout = "10m"                      # default: the interval; at most 30m
 paused = false                       # true stops collecting; the page stays
+links = ["details"]                 # other live pages, including ones not published yet
 ```
 
 A draft published here is bundled as for any target, except that it may load
 from outside (`network`), as it does in `~/viz`: a live page is as private as
 `preview`. A CDN script must still name an exact version.
+
+From an HTML file at the page root, `<a href="../details/#section">` navigates
+to another live page without naming the viewer's host or port. The accepted
+forms are `../NAME/` and `../NAME/index.html`, each with an optional fragment;
+the latter names the file served at the directory URL in the usual
+`index.html` layout. `NAME` must be registered with `live` or declared in
+`[live] links`, a list of plain page names (letters, digits, `- _ .`, with no
+leading dot). Declaring an unpublished page permits publishing a linked pair
+in either order and warns until the other page is registered. A page may link
+to itself with the same forms.
+
+This exception is for anchor navigation: relative loads from another page,
+queries, other outside paths and links from nested HTML files are refused.
+Other publishing targets and `viz bundle` still require relative links to
+stay in the bundle. Generated output is checked by the same rules after the
+collector's first run and each scheduled run; a failed check names the file
+and link in the collector's log. A failed first run leaves the previous page
+in place. Scheduled collectors write in place, so invalid output may already
+be served when the failed check is recorded.
 
 Edit it in place to change the command or the interval; delete the folder to
 retire the page. `--run`, `--every` and `--cwd` override a draft's `[live]`

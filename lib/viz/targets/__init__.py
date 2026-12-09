@@ -65,6 +65,9 @@ class Target:
         """Put the bundle and the published manifest TEXT at job.place; the record's extra fields."""
         raise NotImplementedError
 
+    def bundle_policy(self, job):
+        return formats.Policy(network=self.network)
+
     def dry_run_lines(self, job):
         """What `--dry-run` adds for this target (a git target's push policy)."""
         return []
@@ -330,7 +333,7 @@ def publish(job, args):
     job.place, job.url, job.notes = target.place(job, last, reuse=not args.as_name)
     with tempfile.TemporaryDirectory(prefix='viz-publish-') as tmp:
         bundle_dir = Path(tmp) / 'bundle'
-        job.report = report = formats.bundle(page, fmt, bundle_dir, formats.Policy(network=target.network))
+        job.report = report = formats.bundle(page, fmt, bundle_dir, target.bundle_policy(job))
         if report.problems:
             raise formats.BundleError(f'{page.entry} is not portable:\n  '
                                       + '\n  '.join(str(p) for p in report.problems))

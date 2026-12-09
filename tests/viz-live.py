@@ -107,6 +107,17 @@ def draft(case, live=None, name='report'):
 # ---------------------------------------------------------------------------
 
 class Spec(unittest.TestCase):
+    def test_live_link_names(self):
+        data = {'live': {'run': 'true', 'every': '5m', 'links': ['other', 'report.v2']}}
+        s = collect.spec('report', Path('/p'), data)
+        self.assertEqual(s.links, ('other', 'report.v2'))
+        self.assertEqual(tomllib.loads(collect.table('true', '5m', links=s.links))['live']['links'],
+                         ['other', 'report.v2'])
+        for bad in ('other', [1], [''], ['..'], ['.hidden'], ['two words'], ['a/b'],
+                    ['a\\b'], ['a?b'], ['a#b'], ['a%20b']):
+            with self.subTest(bad=bad), self.assertRaisesRegex(collect.SpecError, 'links'):
+                collect.spec('report', Path('/p'), {'live': {'run': 'true', 'every': '5m', 'links': bad}})
+
     def test_durations(self):
         for text, n in (('30s', 30), ('5m', 300), (' 2h ', 7200), ('1d', 86400), (90, 90)):
             self.assertEqual(collect.seconds(text), n)
@@ -343,6 +354,138 @@ class PublishDraft(Fresh):
 # ---------------------------------------------------------------------------
 # viz collect (slice b)
 # ---------------------------------------------------------------------------
+
+class LiveLinks(Fresh):
+    def page(self, body, links=None):
+        live = 'run = \'true\'\nevery = "5m"\n'
+        if links is not None:
+            live += 'links = ' + json.dumps(links) + '\n'
+        folder = draft(self, live)
+        (folder / 'index.html').write_text(body)
+        return folder
+
+    def test_registered_navigation_is_accepted_only_by_live(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        folder = self.page('<a href="../other/#section">other</a>')
+        result = self.publish(str(folder), '--to', 'live')
+        self.assertNotIn('not registered', result.stderr)
+        self.assertEqual((LIVE / 'report' / 'index.html').read_text(),
+                         '<a href="../other/#section">other</a>')
+        refused = self.publish(str(folder), '--to', 'file', '--out', str(self.work / 'out'), ok=False)
+        self.assertIn('../other/#section points outside the page', refused.stderr)
+        bundled = viz('bundle', str(folder))
+        self.assertNotEqual(bundled.returncode, 0)
+        self.assertIn('points outside the page', bundled.stdout)
+
+    def test_declared_pair_can_publish_in_either_order(self):
+        folder = self.page('<a href="../other/#section">other</a>', ['other'])
+        first = self.publish(str(folder), '--to', 'live', '--dry-run')
+        self.assertIn('other', first.stdout)
+        self.assertIn('not registered', first.stdout)
+        self.assertFalse(LIVE.exists())
+        first = self.publish(str(folder), '--to', 'live')
+        self.assertIn('warning:', first.stderr)
+        self.assertIn('other', first.stderr)
+        self.assertIn('not registered', first.stderr)
+        self.assertEqual(self.manifest_of(LIVE / 'report')['live']['links'], ['other'])
+        other = draft(self, 'run = \'true\'\nevery = "5m"\nlinks = ["report"]\n', name='other')
+        (other / 'index.html').write_text('<a href="../report/#back">back</a>')
+        self.publish(str(other), '--to', 'live')
+        again = self.publish(str(folder), '--to', 'live')
+        self.assertNotIn('not registered', again.stderr)
+
+    def test_directory_index_and_self_links(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        body = ''.join(f'<a href="{ref}">go</a>' for ref in
+                       ('../other/', '../other/index.html', '../other/index.html#part',
+                        '../report/#self', '../report/index.html#self'))
+        body += '<A HREF=../other/#part>go</A><!-- <img src="../unknown/"> -->'
+        body += '<a title="href=\'../unknown/\'" href="../other/">go</a>'
+        folder = self.page(body)
+        self.publish(str(folder), '--to', 'live')
+        self.assertEqual((LIVE / 'report' / 'index.html').read_text(), body)
+
+    def test_unknown_or_unregistered_destination_is_refused(self):
+        folder = self.page('<a href="../unknown/#part">go</a>')
+        self.assertIn('points outside the page', self.publish(str(folder), '--to', 'live', ok=False).stderr)
+        (LIVE / 'unknown').mkdir(parents=True)
+        (LIVE / 'unknown' / 'index.html').write_text('<p>no registration</p>')
+        self.assertIn('points outside the page', self.publish(str(folder), '--to', 'live', ok=False).stderr)
+
+    def test_other_outside_paths_and_loads_are_refused(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        bad = [f'<a href="{ref}">go</a>' for ref in
+               ('../../other/', '../other/sub/file', '../other/index.htm', '/live/other/',
+                '../other/?q=x', '../other/index.html?q=x#part', '../%6fther/', '../other/./',
+                '../other/../other/', '../other//', '..\\other\\')]
+        bad += ['<img src="../other/">', '<script src="../other/index.html"></script>',
+                '<link rel="stylesheet" href="../other/">', '<iframe src="../other/"></iframe>',
+                '<area href="../other/">', '<base href="../other/">', '<form action="../other/">',
+                '<style>p { background: url(../other/); }</style>',
+                '<script>fetch("../other/")</script>']
+        folder = self.page('')
+        for body in bad:
+            with self.subTest(body=body):
+                (folder / 'index.html').write_text(body)
+                self.publish(str(folder), '--to', 'live', ok=False)
+
+    def test_nested_navigation_does_not_gain_the_exception(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        folder = self.page('<p>root</p>')
+        (folder / 'sub').mkdir()
+        (folder / 'sub' / 'page.html').write_text('<a href="../other/">inside this page</a>')
+        self.assertIn('not in the bundle', self.publish(str(folder), '--to', 'live', ok=False).stderr)
+        (folder / 'sub' / 'page.html').write_text('<a href="../../other/">outside</a>')
+        self.assertIn('points outside the page', self.publish(str(folder), '--to', 'live', ok=False).stderr)
+
+    def test_generated_first_run_uses_the_same_check(self):
+        source = self.work / 'generated.html'
+        source.write_text('<a href="../unknown/#part">go</a>')
+        run = f'cp {source} "$VIZ_OUT"'
+        refused = self.register('report', run, ok=False)
+        self.assertIn('index.html:1:', refused.stderr)
+        self.assertIn('../unknown/', refused.stderr)
+        self.assertFalse((LIVE / 'report').exists())
+        self.register('unknown', 'echo other > "$VIZ_OUT"')
+        self.register('report', run)
+
+    def test_collection_refuses_the_same_paths_and_logs_the_file(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        source = self.work / 'generated.html'
+        source.write_text('<a href="../other/#section">go</a>')
+        folder = self.page('<p>initial</p>')
+        self.publish(str(folder), '--to', 'live')
+        s = collect.look_at(LIVE / 'report')
+        s.run = f'cp {source} "$VIZ_OUT"'
+        quietly(collect.Collector().one, s)
+        self.assertTrue(collect.load_state('report')['ok'])
+        for body in ('<a href="../../other/">bad</a>', '<img src="../other/">',
+                     '<a href="../unknown/">bad</a>'):
+            with self.subTest(body=body):
+                source.write_text(body)
+                (folder / 'index.html').write_text(body)
+                refused = self.publish(str(folder), '--to', 'live', ok=False)
+                quietly(collect.Collector().one, s)
+                state = collect.load_state('report')
+                self.assertFalse(state['ok'])
+                self.assertEqual(state['exit'], 0)  # command succeeded; generated links failed
+                log = (STATE / 'collect' / 'report.log').read_text()
+                ref = body.split('"')[1]
+                self.assertIn('index.html:1:', log)
+                self.assertIn(ref, log)
+                self.assertIn(ref, refused.stderr)
+
+    def test_collection_preserves_declared_links_and_warns(self):
+        folder = self.page('<a href="../other/#part">go</a>', ['other'])
+        self.publish(str(folder), '--to', 'live')
+        s = collect.look_at(LIVE / 'report')
+        self.assertEqual(s.links, ('other',))
+        quietly(collect.Collector().one, s)
+        self.assertTrue(collect.load_state('report')['ok'])
+        log = (STATE / 'collect' / 'report.log').read_text()
+        self.assertIn('warning:', log)
+        self.assertIn('other', log)
+        self.assertIn('not registered', log)
 
 def quietly(fn, *args):
     """FN(*ARGS) with what it prints captured; (its result, the text)."""

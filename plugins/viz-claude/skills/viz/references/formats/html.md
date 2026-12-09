@@ -89,7 +89,11 @@ the page so it bundles cleanly:
   scripts; fetched data and modules are for targets that serve the page (`preview`, `live`, a
   configured one).
 - **Relative links resolve inside the folder.** A link to a file that is missing, or not copied,
-  is refused.
+  is refused. For `live`, a root HTML `<a href>` may navigate to `../NAME/` or
+  `../NAME/index.html`, with an optional fragment, when `NAME` is registered live or declared
+  in `[live] links` (building.md). This allows linked live pages to publish in either order;
+  a declared destination that is not registered yet warns. Relative loads outside the page
+  and other outside paths remain refused.
 - A loose html file (outside a folder page) is bundled alone, as `index.html`; anything it loads
   beside it is not copied. Make pages with `viz path`, so they are folders.
 

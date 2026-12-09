@@ -15,6 +15,7 @@ BROWSER_SUFFIXES = {
     '.html', '.htm', '.css', '.js', '.mjs', '.json', '.csv', '.tsv', '.svg', '.png', '.jpg', '.jpeg', '.gif',
     '.webp', '.avif', '.ico', '.woff', '.woff2', '.ttf', '.otf', '.pdf', '.txt',
 }
+LIVE_NAME = r'[A-Za-z0-9_-][A-Za-z0-9_.-]*'
 
 
 class BundleError(Exception):
@@ -42,8 +43,9 @@ class Report:
 
 @dataclass
 class Policy:
-    """What a target allows a bundle: loads from outside it (network)."""
+    """What a target allows: network loads and navigation to named live pages."""
     network: bool = False
+    live_links: frozenset[str] = frozenset()
 
 
 def module(fmt):

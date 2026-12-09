@@ -59,6 +59,12 @@ class LiveTarget(Target):
         install(Path(job.place), text, bundle_dir)
         return {}
 
+    def bundle_policy(self, job):
+        settings = self.settings(job.page.data.get('live'), job.args)
+        policy, notes = collect.link_policy(Path(job.place).name, settings['links'])
+        job.notes += notes
+        return policy
+
     def dry_run_lines(self, job):
         settings = self.settings(job.page.data.get('live'), job.args)
         return ['live:     ' + line for line in collect.table(**settings).splitlines()]
@@ -78,7 +84,8 @@ class LiveTarget(Target):
             checked = collect.spec('check', Path('.'), {'live': live})
         except collect.SpecError as error:
             raise TargetError(str(error)) from None
-        return {'run': checked.run, 'every': live['every'], 'cwd': checked.cwd, 'timeout': live.get('timeout')}
+        return {'run': checked.run, 'every': live['every'], 'cwd': checked.cwd, 'timeout': live.get('timeout'),
+                'links': checked.links}
 
     # -- no draft: the command line is the whole page
 

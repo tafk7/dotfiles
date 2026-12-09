@@ -7,7 +7,7 @@
    vendor/PACKAGE@VERSION/ and recorded in vendor/MANIFEST.json. A range or tag (@7, @latest) fails the bundle.
 4. Anything else loaded from outside (an API fetch, an unpinned script, an image URL) fails the bundle, unless
    the target allows the network.
-5. Relative links must resolve inside the bundle.
+5. Relative links resolve inside the bundle, except navigation to a live page the target allows.
 """
 import html
 import json
@@ -15,10 +15,11 @@ import posixpath
 import re
 import tempfile
 import urllib.parse
+from html.parser import HTMLParser
 from pathlib import Path
 
 from .. import fetch
-from . import Problem, Report, copy_page
+from . import LIVE_NAME, Problem, Report, copy_page
 
 NAME = 'html'
 SUFFIXES = ('.html', '.htm')
@@ -50,7 +51,8 @@ CSS_URL = re.compile(r"""url\(\s*(["']?)([^"')]+?)\1\s*\)""", re.IGNORECASE)
 # NAME-1.2.3.min.js (plotly's CDN).
 EXACT = re.compile(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')
 VERSIONED_FILE = re.compile(r'^(.+?)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)((?:\.min)?\.(?:m?js|css))$')
-RELATIVE = re.compile(r"""\b(?:src|href)\s*=\s*["']([^"'#?:]+?)(?:[?#][^"']*)?["']""", re.IGNORECASE)
+URL_ATTRIBUTES = {'src', 'href', 'xlink:href', 'action', 'formaction', 'poster', 'data', 'background'}
+LIVE_LINK = re.compile(r'\.\./(' + LIVE_NAME + r')/(?:index\.html)?(?:#[^\s]*)?')
 RELATIVE_URL = re.compile(r"""url\(\s*["']?([^"')\s#?:]+?)(?:[?#][^"')]*)?["']?\s*\)""", re.IGNORECASE)
 RELATIVE_FETCH = re.compile(r"""\bfetch\(\s*["'`]([^"'`:$]+?)(?:[?#][^"'`]*)?["'`]""")
 
@@ -70,6 +72,27 @@ def attrs(tag):
 def rel_from(file_rel, target_rel):
     """TARGET_REL (a path in the bundle) as a link from the file at FILE_REL."""
     return posixpath.relpath(target_rel, posixpath.dirname(file_rel) or '.')
+
+
+class LinkAttributes(HTMLParser):
+    """URL attributes with their source position and whether they are an anchor's href."""
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=False)
+        self.offsets = [0] + [m.end() for m in re.finditer('\n', text)]
+        self.references = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attributes):
+        line, column = self.getpos()
+        offset = self.offsets[line - 1] + column
+        for m in ATTR.finditer(self.get_starttag_text()):
+            attribute = m.group(1).lower()
+            if attribute not in URL_ATTRIBUTES:
+                continue
+            key = next(k for k in (2, 3, 4) if m.group(k) is not None)
+            navigating = tag == 'a' and attribute == 'href'
+            self.references.append((m.group(key), offset + m.start(key), navigating))
 
 
 class Bundler:
@@ -277,27 +300,45 @@ class Bundler:
                 self.problem(rel, text, m.start(1), f'loads {m.group(1)} from outside the page')
 
     def links(self, rel, text):
-        patterns = [RELATIVE_URL] if rel.endswith('.css') else [RELATIVE, RELATIVE_URL, RELATIVE_FETCH]
+        patterns = [RELATIVE_URL] if rel.lower().endswith('.css') else [RELATIVE_URL, RELATIVE_FETCH]
+        references = [] if rel.lower().endswith('.css') else LinkAttributes(text).references
+        references += [(m.group(1), m.start(1), False) for pattern in patterns for m in pattern.finditer(text)]
         base = posixpath.dirname(rel)
-        for pattern in patterns:
-            for m in pattern.finditer(text):
-                ref = urllib.parse.unquote(m.group(1).strip())
-                if not ref:
+        for raw, pos, navigating in references:
+            url = html.unescape(raw).strip()
+            try:
+                parts = urllib.parse.urlsplit(url)
+            except ValueError:
+                self.problem(rel, text, pos, f'{url} is not a valid URL')
+                continue
+            if parts.scheme or parts.netloc:
+                continue
+            ref = urllib.parse.unquote(parts.path)
+            if not ref:
+                continue
+            if ref.startswith('/'):
+                self.problem(rel, text, pos, f'{ref} is relative to the site root, not the page: '
+                                            'make it relative to this file')
+                continue
+            target = posixpath.normpath(posixpath.join(base, ref))
+            if target.startswith('../') or target == '..':
+                if self.live_navigation(rel, navigating, url):
                     continue
-                if ref.startswith('/'):
-                    self.problem(rel, text, m.start(1), f'{ref} is relative to the site root, not the page: '
-                                                        'make it relative to this file')
-                    continue
-                target = posixpath.normpath(posixpath.join(base, ref))
-                if target.startswith('../') or target == '..':
-                    self.problem(rel, text, m.start(1), f'{ref} points outside the page')
-                    continue
-                path = self.out / target
-                if path.is_dir():
-                    path = path / 'index.html'
-                if not path.is_file():
-                    self.problem(rel, text, m.start(1), f'{ref} is not in the bundle (missing, or not a file a '
-                                                        'browser reads: [bundle] include adds it)')
+                self.problem(rel, text, pos, f'{url} points outside the page')
+                continue
+            path = self.out / target
+            if path.is_dir():
+                path = path / 'index.html'
+            if not path.is_file():
+                self.problem(rel, text, pos, f'{ref} is not in the bundle (missing, or not a file a '
+                                            'browser reads: [bundle] include adds it)')
+
+    def live_navigation(self, rel, navigating, url):
+        """Only a root HTML <a href> can navigate to another allowed live page."""
+        if '/' in rel or not rel.lower().endswith(SUFFIXES) or not navigating:
+            return False
+        link = LIVE_LINK.fullmatch(url)
+        return bool(link and link[1] in self.policy.live_links)
 
     # -- the whole page ------------------------------------------------------------------------
 
