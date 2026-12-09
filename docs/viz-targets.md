@@ -178,6 +178,13 @@ and link in the collector's log. A failed first run leaves the previous page
 in place. Scheduled collectors write in place, so invalid output may already
 be served when the failed check is recorded.
 
+A collector can link to any non-hidden regular file it writes inside its live
+folder, including `.md` and `.jsonl`; generated files do not need `[bundle] include`.
+Hidden paths and symbolic links outside the page remain refused.
+
+With unusual HTML, the checker and browser can disagree about whether a
+reference navigates or loads another allowed live page's HTML on this viewer.
+
 Edit it in place to change the command or the interval; delete the folder to
 retire the page. `--run`, `--every` and `--cwd` override a draft's `[live]`
 table. Without a draft, `--as`, `--run`, `--every` and `--summary` are needed

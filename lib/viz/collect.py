@@ -391,10 +391,8 @@ def link_policy(name, links=()):
 def check_links(s):
     """Check generated files with the same relative-link rules used by draft bundling."""
     policy, notes = link_policy(s.name, s.links)
-    data = manifest.read(s.folder / manifest.NAME) if (s.folder / manifest.NAME).is_file() else {}
-    bundle = data.get('bundle', {}) if isinstance(data.get('bundle'), dict) else {}
     problems = []
-    files = list(formats.browser_files(s.folder, bundle.get('include', ()), bundle.get('exclude', ()), problems))
+    files = list(formats.visible_files(s.folder, problems))
     checker = formats.html.Bundler(s.folder, policy, available=frozenset(rel for _, rel in files))
     checker.problems.extend(problems)
     for path, rel in files:

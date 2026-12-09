@@ -416,13 +416,42 @@ class LiveLinks(Fresh):
                                '--link', 'other', ok=False)
         self.assertIn('--link is for --to live', refused.stderr)
 
+    def test_collector_only_links_to_generated_non_browser_files(self):
+        for ref in ('r.md', 'events.jsonl'):
+            with self.subTest(ref=ref):
+                run = (f'echo data > "$VIZ_PAGE_DIR/{ref}"; '
+                       f'echo \'<a href="{ref}">file</a>\' > "$VIZ_OUT"')
+                self.register('files', run)
+                dest = LIVE / 'files'
+                self.assertTrue((dest / ref).is_file())
+                self.assertIn(f'href="{ref}"', (dest / 'index.html').read_text())
+                quietly(collect.Collector().one, collect.look_at(dest))
+                self.assertTrue(collect.load_state('files')['ok'])
+
+    def test_live_draft_links_to_generated_non_browser_files(self):
+        for ref in ('r.md', 'events.jsonl'):
+            with self.subTest(ref=ref):
+                run = (f'echo data > "$VIZ_PAGE_DIR/{ref}"; '
+                       f'echo \'<a href="{ref}">file</a>\' > "$VIZ_OUT"')
+                folder = draft(self, f'run = {collect.literal(run)}\nevery = "5m"\n',
+                               name='files-' + ref.replace('.', '-'))
+                path = folder / 'page.toml'
+                path.write_text(path.read_text() + '\n[bundle]\ninclude = ["*.md", "*.jsonl"]\n')
+                self.publish(str(folder), '--to', 'live')
+                dest = LIVE / folder.name
+                self.assertNotIn('bundle', self.manifest_of(dest))
+                self.assertTrue((dest / ref).is_file())
+                self.assertIn(f'href="{ref}"', (dest / 'index.html').read_text())
+                quietly(collect.Collector().one, collect.look_at(dest))
+                self.assertTrue(collect.load_state(dest.name)['ok'])
+
     def test_unknown_live_link_has_registration_remedy(self):
         folder = self.page('<a href="../unknown/#part">go</a>')
         refused = self.publish(str(folder), '--to', 'live', ok=False)
         for words in ('unknown', 'not registered', 'publish unknown', '[live] links', '--link'):
             self.assertIn(words, refused.stderr)
 
-    def test_collection_checks_only_files_publishing_copies(self):
+    def test_collection_skips_hidden_source_files(self):
         folder = self.page('<p>valid</p>')
         self.publish(str(folder), '--to', 'live')
         dest = LIVE / 'report'
@@ -442,7 +471,7 @@ class LiveLinks(Fresh):
         self.assertFalse(collect.load_state('report')['ok'])
         self.assertIn('visible.html:1:', (STATE / 'collect' / 'report.log').read_text())
 
-    def test_collection_refuses_links_to_uncopied_files(self):
+    def test_collection_distinguishes_hidden_from_visible_generated_files(self):
         folder = self.page('<p>valid</p>')
         self.publish(str(folder), '--to', 'live')
         dest = LIVE / 'report'
@@ -462,8 +491,24 @@ class LiveLinks(Fresh):
                 refused = self.publish(str(folder), '--to', 'live', '--dry-run', ok=False)
                 self.assertIn('not in the bundle', refused.stderr)
                 quietly(collect.Collector().one, s)
-                self.assertFalse(collect.load_state('report')['ok'])
-                self.assertIn(ref, (STATE / 'collect' / 'report.log').read_text())
+                self.assertEqual(collect.load_state('report')['ok'], ref == 'excluded.css')
+                if ref != 'excluded.css':
+                    self.assertIn(ref, (STATE / 'collect' / 'report.log').read_text())
+
+    def test_collector_output_refuses_outside_symlinks(self):
+        outside = self.work / 'outside.md'
+        outside.write_text('keep')
+        run = (f'ln -sf {outside} "$VIZ_PAGE_DIR/outside.md"; '
+               'echo \'<a href="outside.md">file</a>\' > "$VIZ_OUT"')
+        refused = self.register('files', run, ok=False)
+        self.assertIn('is a link to outside the page', refused.stderr)
+        self.register('files', 'true')
+        s = collect.look_at(LIVE / 'files')
+        s.run = run
+        quietly(collect.Collector().one, s)
+        self.assertFalse(collect.load_state('files')['ok'])
+        self.assertIn('is a link to outside the page', (STATE / 'collect' / 'files.log').read_text())
+        self.assertEqual(outside.read_text(), 'keep')
 
     def test_registered_navigation_is_accepted_only_by_live(self):
         self.register('other', 'echo other > "$VIZ_OUT"')

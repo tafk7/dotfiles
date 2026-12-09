@@ -77,6 +77,17 @@ def copy_page(page, out, include=(), exclude=(), problems=None):
 
 def browser_files(folder, include=(), exclude=(), problems=None):
     """The source files copy_page publishes, with their paths relative to FOLDER."""
+    for path, rel in visible_files(folder, problems):
+        if path.parent == folder and (path.name == 'page.toml' or path.name.endswith('.page.toml')):
+            continue
+        wanted = path.suffix.lower() in BROWSER_SUFFIXES or _matches(rel, include)
+        if not wanted or path.suffix == '.py' or _matches(rel, exclude):
+            continue
+        yield path, rel
+
+
+def visible_files(folder, problems=None):
+    """Non-hidden regular files inside FOLDER, including links to files within it."""
     root = folder.resolve()
     for path in _walk(folder):
         rel = path.relative_to(folder).as_posix()
@@ -87,11 +98,6 @@ def browser_files(folder, include=(), exclude=(), problems=None):
                 problems.append(Problem(rel, 'is a link to outside the page; not copied'))
             continue
         if not path.is_file():
-            continue
-        if path.parent == folder and (path.name == 'page.toml' or path.name.endswith('.page.toml')):
-            continue
-        wanted = path.suffix.lower() in BROWSER_SUFFIXES or _matches(rel, include)
-        if not wanted or path.suffix == '.py' or _matches(rel, exclude):
             continue
         yield path, rel
 
