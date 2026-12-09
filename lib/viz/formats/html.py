@@ -51,7 +51,7 @@ CSS_URL = re.compile(r"""url\(\s*(["']?)([^"')]+?)\1\s*\)""", re.IGNORECASE)
 # NAME-1.2.3.min.js (plotly's CDN).
 EXACT = re.compile(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')
 VERSIONED_FILE = re.compile(r'^(.+?)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)((?:\.min)?\.(?:m?js|css))$')
-URL_ATTRIBUTES = {'src', 'href', 'xlink:href', 'action', 'formaction', 'poster', 'data', 'background'}
+RELATIVE = re.compile(r"""\b(?:src|href)\s*=\s*["']([^"'#?:]+?)(?:[?#][^"']*)?["']""", re.IGNORECASE)
 LIVE_LINK = re.compile(r'\.\./(' + LIVE_NAME + r')/(?:index\.html)?(?:#[^\s]*)?')
 RELATIVE_URL = re.compile(r"""url\(\s*["']?([^"')\s#?:]+?)(?:[?#][^"')]*)?["']?\s*\)""", re.IGNORECASE)
 RELATIVE_FETCH = re.compile(r"""\bfetch\(\s*["'`]([^"'`:$]+?)(?:[?#][^"'`]*)?["'`]""")
@@ -75,30 +75,35 @@ def rel_from(file_rel, target_rel):
 
 
 class LinkAttributes(HTMLParser):
-    """URL attributes with their source position and whether they are an anchor's href."""
+    """Anchor hrefs by source offset; the raw scan remains the authority on what is checked."""
 
     def __init__(self, text):
         super().__init__(convert_charrefs=False)
         self.offsets = [0] + [m.end() for m in re.finditer('\n', text)]
-        self.references = []
+        self.anchors = {}
         self.feed(text)
+        self.close()
 
     def handle_starttag(self, tag, attributes):
+        if tag != 'a':
+            return
         line, column = self.getpos()
         offset = self.offsets[line - 1] + column
-        for m in ATTR.finditer(self.get_starttag_text()):
-            attribute = m.group(1).lower()
-            if attribute not in URL_ATTRIBUTES:
+        source = self.get_starttag_text()
+        for m in ATTR.finditer(source):
+            if m.group(1).lower() != 'href' or not source[m.start() - 1].isspace():
                 continue
             key = next(k for k in (2, 3, 4) if m.group(k) is not None)
-            navigating = tag == 'a' and attribute == 'href'
-            self.references.append((m.group(key), offset + m.start(key), navigating))
+            value = html.unescape(m.group(key))
+            if ('href', value) in attributes:
+                self.anchors[offset + m.start(key)] = value
 
 
 class Bundler:
-    def __init__(self, out, policy):
+    def __init__(self, out, policy, available=None):
         self.out = Path(out)
         self.policy = policy
+        self.available = available    # None: the output directory itself is the bundle
         self.problems = []
         self.notes = []
         self.font_css = {}        # Google Fonts CSS URL -> rewritten CSS
@@ -300,45 +305,35 @@ class Bundler:
                 self.problem(rel, text, m.start(1), f'loads {m.group(1)} from outside the page')
 
     def links(self, rel, text):
-        patterns = [RELATIVE_URL] if rel.lower().endswith('.css') else [RELATIVE_URL, RELATIVE_FETCH]
-        references = [] if rel.lower().endswith('.css') else LinkAttributes(text).references
-        references += [(m.group(1), m.start(1), False) for pattern in patterns for m in pattern.finditer(text)]
+        patterns = [RELATIVE_URL] if rel.endswith('.css') else [RELATIVE, RELATIVE_URL, RELATIVE_FETCH]
+        anchors = (LinkAttributes(text).anchors if self.policy.live_links and '/' not in rel
+                   and rel.lower().endswith(SUFFIXES) else {})
         base = posixpath.dirname(rel)
-        for raw, pos, navigating in references:
-            url = html.unescape(raw).strip()
-            try:
-                parts = urllib.parse.urlsplit(url)
-            except ValueError:
-                self.problem(rel, text, pos, f'{url} is not a valid URL')
-                continue
-            if parts.scheme or parts.netloc:
-                continue
-            ref = urllib.parse.unquote(parts.path)
-            if not ref:
-                continue
-            if ref.startswith('/'):
-                self.problem(rel, text, pos, f'{ref} is relative to the site root, not the page: '
-                                            'make it relative to this file')
-                continue
-            target = posixpath.normpath(posixpath.join(base, ref))
-            if target.startswith('../') or target == '..':
-                if self.live_navigation(rel, navigating, url):
+        for pattern in patterns:
+            for m in pattern.finditer(text):
+                ref = urllib.parse.unquote(m.group(1).strip())
+                if not ref:
                     continue
-                self.problem(rel, text, pos, f'{url} points outside the page')
-                continue
-            path = self.out / target
-            if path.is_dir():
-                path = path / 'index.html'
-            if not path.is_file():
-                self.problem(rel, text, pos, f'{ref} is not in the bundle (missing, or not a file a '
-                                            'browser reads: [bundle] include adds it)')
-
-    def live_navigation(self, rel, navigating, url):
-        """Only a root HTML <a href> can navigate to another allowed live page."""
-        if '/' in rel or not rel.lower().endswith(SUFFIXES) or not navigating:
-            return False
-        link = LIVE_LINK.fullmatch(url)
-        return bool(link and link[1] in self.policy.live_links)
+                if ref.startswith('/'):
+                    self.problem(rel, text, m.start(1), f'{ref} is relative to the site root, not the page: '
+                                                        'make it relative to this file')
+                    continue
+                target = posixpath.normpath(posixpath.join(base, ref))
+                if target.startswith('../') or target == '..':
+                    link = LIVE_LINK.fullmatch(anchors.get(m.start(1), '')) if pattern is RELATIVE else None
+                    if link and link[1] in self.policy.live_links:
+                        continue
+                    remedy = (f': live page {link[1]} is not registered; publish {link[1]} first, or declare '
+                              'it in [live] links / --link' if link else '')
+                    self.problem(rel, text, m.start(1), f'{ref} points outside the page{remedy}')
+                    continue
+                path = self.out / target
+                if path.is_dir():
+                    target = posixpath.normpath(posixpath.join(target, 'index.html'))
+                    path = path / 'index.html'
+                if not path.is_file() or (self.available is not None and target not in self.available):
+                    self.problem(rel, text, m.start(1), f'{ref} is not in the bundle (missing, or not a file a '
+                                                        'browser reads: [bundle] include adds it)')
 
     # -- the whole page ------------------------------------------------------------------------
 

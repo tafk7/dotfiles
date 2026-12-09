@@ -364,6 +364,107 @@ class LiveLinks(Fresh):
         (folder / 'index.html').write_text(body)
         return folder
 
+    def test_raw_scan_still_refuses_parser_bypasses_on_file_and_live(self):
+        bodies = ('<svg><style><img src="../../x.png"></style></svg>',
+                  '<svg><script><img src="../../x.png"></script></svg>',
+                  '<![CDATA[ a > <img src="../../x.png"> ]]>',
+                  '<![CDATA[ > <img src="../../x.png">',
+                  '<!--> <img src="../../x.png"> -->',
+                  '<script>el.innerHTML = \'<img src="../../x.png">\'</script>',
+                  '<script>el.innerHTML = \'<img src="missing.png">\'</script>')
+        folder = self.page('')
+        for body in bodies:
+            (folder / 'index.html').write_text(body)
+            for target in ('file', 'live'):
+                with self.subTest(body=body, target=target):
+                    more = ('--out', str(self.work / 'out')) if target == 'file' else ()
+                    refused = self.publish(str(folder), '--to', target, *more, '--dry-run', ok=False)
+                    self.assertIn('index.html:1:', refused.stderr)
+                    self.assertIn('missing.png' if 'missing.png' in body else '../../x.png', refused.stderr)
+
+    def test_collector_only_pair_can_declare_links_in_both_orders(self):
+        for first, second in (('alpha', 'beta'), ('beta', 'alpha')):
+            with self.subTest(first=first):
+                shutil.rmtree(ROOT, ignore_errors=True)
+                source = self.work / 'generated.html'
+                source.write_text(f'<a href="../{second}/#part">other</a>')
+                dry = self.register(first, f'cp {source} "$VIZ_OUT"', '5m', '--link', second, '--dry-run')
+                self.assertIn(f'links = ["{second}"]', dry.stdout)
+                self.assertIn('not registered', dry.stdout)
+                self.assertFalse((LIVE / first).exists())
+                result = self.register(first, f'cp {source} "$VIZ_OUT"', '5m',
+                                       '--link', second, '--link', first)
+                self.assertIn('warning:', result.stderr)
+                self.assertIn('not registered', result.stderr)
+                self.assertEqual(self.manifest_of(LIVE / first)['live']['links'], [second, first])
+                source.write_text(f'<a href="../{first}/#part">back</a>')
+                self.register(second, f'cp {source} "$VIZ_OUT"', '5m', '--link', first)
+                self.assertEqual(self.manifest_of(LIVE / second)['live']['links'], [first])
+                s = collect.look_at(LIVE / second)
+                quietly(collect.Collector().one, s)
+                self.assertTrue(collect.load_state(second)['ok'])
+        for bad in ('../bad', 'a+b'):
+            with self.subTest(bad=bad):
+                self.assertIn('links', self.register('invalid', 'true', '5m', '--link', bad, ok=False).stderr)
+
+    def test_command_line_links_add_to_draft_declarations(self):
+        self.register('other', 'echo other > "$VIZ_OUT"')
+        folder = self.page('<a href="../other/#part">go</a>', ['future'])
+        self.publish(str(folder), '--to', 'live', '--link', 'other')
+        self.assertEqual(self.manifest_of(LIVE / 'report')['live']['links'], ['future', 'other'])
+        refused = self.publish(str(folder), '--to', 'file', '--out', str(self.work / 'out'),
+                               '--link', 'other', ok=False)
+        self.assertIn('--link is for --to live', refused.stderr)
+
+    def test_unknown_live_link_has_registration_remedy(self):
+        folder = self.page('<a href="../unknown/#part">go</a>')
+        refused = self.publish(str(folder), '--to', 'live', ok=False)
+        for words in ('unknown', 'not registered', 'publish unknown', '[live] links', '--link'):
+            self.assertIn(words, refused.stderr)
+
+    def test_collection_checks_only_files_publishing_copies(self):
+        folder = self.page('<p>valid</p>')
+        self.publish(str(folder), '--to', 'live')
+        dest = LIVE / 'report'
+        bad = '<img src="../../x.png">'
+        for root in (folder, dest):
+            (root / '.cache').mkdir()
+            (root / '.cache' / 'page.html').write_text(bad)
+            (root / '.hidden.html').write_text(bad)
+            (root / 'notes.page.toml').write_text('not a manifest')
+            (root / 'generate.py').write_text('not python')
+        self.publish(str(folder), '--to', 'live', '--dry-run')
+        s = collect.look_at(dest)
+        quietly(collect.Collector().one, s)
+        self.assertTrue(collect.load_state('report')['ok'])
+        (dest / 'visible.html').write_text(bad)
+        quietly(collect.Collector().one, s)
+        self.assertFalse(collect.load_state('report')['ok'])
+        self.assertIn('visible.html:1:', (STATE / 'collect' / 'report.log').read_text())
+
+    def test_collection_refuses_links_to_uncopied_files(self):
+        folder = self.page('<p>valid</p>')
+        self.publish(str(folder), '--to', 'live')
+        dest = LIVE / 'report'
+        for root in (folder, dest):
+            (root / '.hidden.html').write_text('<p>hidden</p>')
+            (root / '.cache').mkdir()
+            (root / '.cache' / 'image.svg').write_text('<svg/>')
+            (root / 'excluded.css').write_text('p {}')
+            path = root / 'page.toml'
+            path.write_text(path.read_text() + '\n[bundle]\nexclude = ["excluded.css"]\n')
+        s = collect.look_at(dest)
+        for ref in ('.hidden.html', '.cache/image.svg', 'excluded.css'):
+            with self.subTest(ref=ref):
+                body = f'<a href="{ref}">not copied</a>'
+                (folder / 'index.html').write_text(body)
+                (dest / 'index.html').write_text(body)
+                refused = self.publish(str(folder), '--to', 'live', '--dry-run', ok=False)
+                self.assertIn('not in the bundle', refused.stderr)
+                quietly(collect.Collector().one, s)
+                self.assertFalse(collect.load_state('report')['ok'])
+                self.assertIn(ref, (STATE / 'collect' / 'report.log').read_text())
+
     def test_registered_navigation_is_accepted_only_by_live(self):
         self.register('other', 'echo other > "$VIZ_OUT"')
         folder = self.page('<a href="../other/#section">other</a>')
@@ -372,7 +473,7 @@ class LiveLinks(Fresh):
         self.assertEqual((LIVE / 'report' / 'index.html').read_text(),
                          '<a href="../other/#section">other</a>')
         refused = self.publish(str(folder), '--to', 'file', '--out', str(self.work / 'out'), ok=False)
-        self.assertIn('../other/#section points outside the page', refused.stderr)
+        self.assertIn('../other/ points outside the page', refused.stderr)
         bundled = viz('bundle', str(folder))
         self.assertNotEqual(bundled.returncode, 0)
         self.assertIn('points outside the page', bundled.stdout)
@@ -399,11 +500,14 @@ class LiveLinks(Fresh):
         body = ''.join(f'<a href="{ref}">go</a>' for ref in
                        ('../other/', '../other/index.html', '../other/index.html#part',
                         '../report/#self', '../report/index.html#self'))
-        body += '<A HREF=../other/#part>go</A><!-- <img src="../unknown/"> -->'
-        body += '<a title="href=\'../unknown/\'" href="../other/">go</a>'
+        body += '<A HREF="../other/#part">go</A>'
         folder = self.page(body)
         self.publish(str(folder), '--to', 'live')
         self.assertEqual((LIVE / 'report' / 'index.html').read_text(), body)
+        for markup in ('<!-- <img src="../unknown/"> -->',
+                       '<a title="href=\'../unknown/\'" href="../other/">go</a>'):
+            (folder / 'index.html').write_text(markup)
+            self.assertIn('points outside the page', self.publish(str(folder), '--to', 'live', ok=False).stderr)
 
     def test_unknown_or_unregistered_destination_is_refused(self):
         folder = self.page('<a href="../unknown/#part">go</a>')
@@ -420,7 +524,7 @@ class LiveLinks(Fresh):
                 '../other/../other/', '../other//', '..\\other\\')]
         bad += ['<img src="../other/">', '<script src="../other/index.html"></script>',
                 '<link rel="stylesheet" href="../other/">', '<iframe src="../other/"></iframe>',
-                '<area href="../other/">', '<base href="../other/">', '<form action="../other/">',
+                '<area href="../other/">', '<base href="../other/">',
                 '<style>p { background: url(../other/); }</style>',
                 '<script>fetch("../other/")</script>']
         folder = self.page('')

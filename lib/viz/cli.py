@@ -385,6 +385,8 @@ def main():
                                                    'it writes the page at $VIZ_OUT')
     p.add_argument('--every', metavar='INTERVAL', help='live target: how often the collector runs (30s, 5m, 1h)')
     p.add_argument('--cwd', metavar='DIR', help='live target: where the collector runs (default: here)')
+    p.add_argument('--link', action='append', metavar='NAME',
+                   help='live target: declare a linked live page (repeatable; adds to [live] links)')
     p.add_argument('--title', help='live target without a page: the title (default: the --as NAME)')
     p.add_argument('--summary', help='live target without a page: what the page shows, in a sentence or two')
     p.set_defaults(func=targets.cmd_publish)

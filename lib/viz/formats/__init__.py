@@ -68,9 +68,18 @@ def copy_page(page, out, include=(), exclude=(), problems=None):
         shutil.copy2(page.entry, out / name)
         return name, [name]
     files = []
-    root = page.folder.resolve()
-    for path in _walk(page.folder):
-        rel = path.relative_to(page.folder).as_posix()
+    for path, rel in browser_files(page.folder, include, exclude, problems):
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, out / rel)
+        files.append(rel)
+    return page.entry.relative_to(page.folder).as_posix(), files
+
+
+def browser_files(folder, include=(), exclude=(), problems=None):
+    """The source files copy_page publishes, with their paths relative to FOLDER."""
+    root = folder.resolve()
+    for path in _walk(folder):
+        rel = path.relative_to(folder).as_posix()
         if any(part.startswith('.') for part in Path(rel).parts):
             continue
         if path.is_symlink() and not path.resolve().is_relative_to(root):
@@ -79,15 +88,12 @@ def copy_page(page, out, include=(), exclude=(), problems=None):
             continue
         if not path.is_file():
             continue
-        if path.parent == page.folder and (path.name == 'page.toml' or path.name.endswith('.page.toml')):
+        if path.parent == folder and (path.name == 'page.toml' or path.name.endswith('.page.toml')):
             continue
         wanted = path.suffix.lower() in BROWSER_SUFFIXES or _matches(rel, include)
         if not wanted or path.suffix == '.py' or _matches(rel, exclude):
             continue
-        (out / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, out / rel)
-        files.append(rel)
-    return page.entry.relative_to(page.folder).as_posix(), files
+        yield path, rel
 
 
 def _walk(folder):

@@ -285,7 +285,7 @@ def check_slug(slug):
     return slug
 
 
-LIVE_OPTIONS = ('run', 'every', 'cwd', 'title', 'summary')
+LIVE_OPTIONS = ('run', 'every', 'cwd', 'title', 'summary', 'link')
 
 
 def cmd_publish(args):

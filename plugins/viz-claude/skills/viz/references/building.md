@@ -89,7 +89,7 @@ it) that writes the page, or the data it loads, at `$VIZ_OUT`. The collector run
 removes it, so register one only when the user agrees (SKILL.md, Boundaries).
 
 ```sh
-viz publish --to live --as NAME --every 5m --cwd ~/viz/2026-11-20/NAME \
+viz publish --to live --as NAME --every 5m --cwd ~/viz/2026-11-20/NAME --link details \
     --summary "What the page shows." --run 'python3 build.py --out "$VIZ_OUT"'
 viz publish DRAFT --to live --as NAME      # the draft's page.toml has a [live] table
 ```
@@ -114,6 +114,8 @@ From a root HTML file, use `<a href="../details/#section">`: `../NAME/` and
 directions when publishing a pair: an unpublished declared destination warns, so either
 page can be published first. A self-link uses the same forms. Relative loads from another
 page, query strings, other outside paths and links from nested HTML files are refused.
+For collector-only pages with no draft, declare each destination with repeatable `--link NAME`
+options; these also add to a draft's `[live] links` and are kept in the live registration.
 
 - Publishing runs the collector once, in the foreground, and puts the page in place only when
   that run succeeds; a broken command fails then, with its output.

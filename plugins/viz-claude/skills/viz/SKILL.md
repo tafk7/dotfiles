@@ -236,7 +236,8 @@ uv run --no-project --with jupyter --with plotly jupyter nbconvert --to notebook
   that runs every interval, in the background, until someone removes it. Offer it; register it
   when the user agrees. Leave starting `viz-collect` or running `viz collect` to the user.
   Root HTML anchors can link to another registered live page with `../NAME/#fragment`;
-  declare `[live] links = ["NAME"]` to permit publishing a pair in either order (building.md).
+  declare `[live] links = ["NAME"]` (or `--link NAME` for collector-only pages) to permit
+  publishing a pair in either order (building.md).
 - Never run `viz login` or paste its link into your output: the link signs a browser in. The
   user runs it, or `viz open` in their terminal. Leave `forwards toggle` and `forwards close` to
   the user too: they close their tunnel. Your `viz open` only prints the URL; it, `viz status`,

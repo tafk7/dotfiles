@@ -40,7 +40,7 @@ class LiveTarget(Target):
     network: bool = True   # as private as preview: a live draft may load from outside, as it does in ~/viz
     builtin = True
     usage = ("viz publish --to live --as NAME --run 'COMMAND' --every 5m [--cwd DIR] --summary TEXT, "
-             'or viz publish DRAFT --to live with a [live] table in its page.toml')
+             '[--link NAME ...], or viz publish DRAFT --to live with a [live] table in its page.toml')
 
     # -- a draft, through viz publish's own steps
 
@@ -76,6 +76,12 @@ class LiveTarget(Target):
         for key in ('run', 'every', 'cwd'):
             if getattr(args, key, None):
                 live[key] = getattr(args, key)
+        links = getattr(args, 'link', None)
+        if links:
+            declared = live.get('links', [])
+            if not isinstance(declared, list):
+                raise TargetError('[live] links takes a list of plain live page names')
+            live['links'] = declared + links
         if not live.get('run') or not live.get('every'):
             raise TargetError("--to live needs a collector: --run 'COMMAND' and --every 5m, or run and every "
                               "in the draft's [live] table")
@@ -115,16 +121,21 @@ class LiveTarget(Target):
                       'source': {'generator': settings['run']}})
         text = manifest.dumps(data, comment=COMMENT) + '\n' + collect.table(**settings)
         url = url_of(name)
+        notes = collect.link_policy(name, settings['links'])[1]
         if args.dry_run:
             print(f'target:   live (built in)\nplace:    {dest}\nurl:      {url}\nmanifest:')
             for line in text.splitlines():
                 print(f'          {line}' if line else '')
+            for note in notes:
+                print(f'note:     {note}')
             print('dry run: nothing was written or run')
             return
         try:
             install(dest, text)
         except TargetError as error:
             die(str(error))
+        for note in notes:
+            print(f'viz: {note}', file=sys.stderr)
         print(url)
 
 

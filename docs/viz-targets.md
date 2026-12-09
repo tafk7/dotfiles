@@ -128,7 +128,7 @@ rewrites the page (or the data it loads). An open page reloads when its file
 changes.
 
 ```bash
-viz publish --to live --as usage --every 5m --cwd ~/src/proj \
+viz publish --to live --as usage --every 5m --cwd ~/src/proj --link details \
     --summary "Token usage over time." --run 'make-usage-page "$VIZ_OUT"'
 viz publish DRAFT --to live              # the draft's page.toml has a [live] table
 ```
@@ -155,9 +155,19 @@ forms are `../NAME/` and `../NAME/index.html`, each with an optional fragment;
 the latter names the file served at the directory URL in the usual
 `index.html` layout. `NAME` must be registered with `live` or declared in
 `[live] links`, a list of plain page names (letters, digits, `- _ .`, with no
-leading dot). Declaring an unpublished page permits publishing a linked pair
+leading dot). Use ASCII letters for names you want to link: `--as` also accepts
+names outside this grammar (such as `a+b`), but those pages cannot be named in
+`[live] links` or reached by these relative live links.
+Declaring an unpublished page permits publishing a linked pair
 in either order and warns until the other page is registered. A page may link
 to itself with the same forms.
+
+For a page registered directly with `--run` and no draft, use repeatable
+`--link NAME` options to declare its destinations. For example, register the
+first of a pair with `--as usage --link details`, then the other with
+`--as details --link usage`. `--link` also adds to a draft's `[live] links`.
+Both forms validate and retain the declarations in the live registration;
+dry runs show warnings without running the collector.
 
 This exception is for anchor navigation: relative loads from another page,
 queries, other outside paths and links from nested HTML files are refused.
