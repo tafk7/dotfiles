@@ -114,9 +114,12 @@ export RIPGREP_CONFIG_PATH="$HOME/.ripgreprc"
 # Telemetry off for everything started from here: Pi's install and update
 # pings (whatever ~/.pi/agent/settings.json says), and gh's usage events (a
 # device id, command, flag names, and any AI agent running it; see
-# `gh help telemetry`).
+# `gh help telemetry`), and ONNX Runtime's usage telemetry (on import it opens
+# a usage store under ~/.cache/Microsoft and, during inference, an outbound
+# connection).
 export PI_TELEMETRY=0
 export GH_TELEMETRY=false
+export ORT_DISABLE_TELEMETRY=1
 # Antigravity's agy checks for and installs updates at every start; dotfiles
 # upgrade antigravity owns its updates (an explicit `agy update` ignores this,
 # so shell/tools/antigravity.sh refuses it).

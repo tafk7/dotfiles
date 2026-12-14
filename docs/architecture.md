@@ -52,8 +52,8 @@ a test HOME linked to a worktree, or a new tmux pane after a checkout switch,
 uses the linked checkout.
 
 Variables dotfiles owns (`EDITOR`, `PROJECTS_DIRS`, `RIPGREP_CONFIG_PATH`,
-`PAGER`, `LESS`, and the telemetry switches `GH_TELEMETRY=false` and
-`PI_TELEMETRY=0`) resolve in three layers, each overriding the one before: the
+`PAGER`, `LESS`, and the telemetry switches `GH_TELEMETRY=false`,
+`PI_TELEMETRY=0` and `ORT_DISABLE_TELEMETRY=1`) resolve in three layers, each overriding the one before: the
 repo default, `~/.shell.env` followed by `~/.shell.env.d/*.sh` in filename
 order, then an allowed `.envrc`. An inherited value
 never wins over them when the layer recomputes.
