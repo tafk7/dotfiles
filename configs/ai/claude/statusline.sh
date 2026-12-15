@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code statusline — context bar with an autocompact marker + model + dir
+# Claude Code statusline — context bar on the full window, autocompact marker, model, dir
 # Not executable; configs/claude-settings.json runs it as
 # `bash ~/.claude/statusline.sh`.
 
@@ -26,11 +26,14 @@ mapfile -t fields < <(jq -r '
     (.workspace.project_dir | text), (.transcript_path | text),
     (.session_id | text), (.model.id | text),
     ((.model.display_name | text) as $name |
-        (if $name != "" then $name else (.model.id | text) end) | model_key)' <<< "$input" 2>/dev/null)
+        (if $name != "" then $name else (.model.id | text) end) | model_key),
+    (.context_window.current_usage | if type == "object" then
+        ((.input_tokens | number) + (.cache_creation_input_tokens | number)
+         + (.cache_read_input_tokens | number)) | floor else -1 end)' <<< "$input" 2>/dev/null)
 used=${fields[0]:-0}; out_tok=${fields[1]:-0}; win=${fields[2]:-0}
 model=${fields[3]:-unknown}; cur=${fields[4]:-}; proj=${fields[5]:-}
 tp=${fields[6]:-}; sid=${fields[7]:-}; mid=${fields[8]:-}
-main_model=${fields[9]:-}; subagent_view=0
+main_model=${fields[9]:-}; tokens=${fields[10]:--1}; subagent_view=0
 [[ "$tp" == */subagents/* ]] && subagent_view=1
 [[ "$out_tok" =~ ^[0-9]{1,12}$ ]] || out_tok=0
 [[ "$win" =~ ^[0-9]{1,9}$ ]] && win=$((10#$win)) || win=0
@@ -52,39 +55,38 @@ if [[ "$tp" == */subagents/* && -r "$tp" ]]; then
         # claude-opus-5-5 -> Opus 5.5
         model=$(sed -E 's/^claude-//; s/-[0-9]{8}$//; s/-([0-9]+)-([0-9]+)$/ \1.\2/; s/^./\U&/' <<<"$sub_id")
         model="$model (subagent)"
-        if (( win > 0 )) && [[ "$sub_tok" =~ ^[0-9]+$ ]]; then
-            used=$(awk -v t="$sub_tok" -v w="$win" 'BEGIN{printf "%.2f", t*100/w}')
-        fi
+        [[ "$sub_tok" =~ ^[0-9]{1,12}$ ]] && tokens=$sub_tok
     fi
 fi
 
-[[ "$used" =~ ^[0-9]+([.][0-9]+)?$ && ${#used} -le 16 ]] || used=0
-used_int=$(printf "%.0f" "$used")
-(( used_int > 100 )) && used_int=100
+# One scale: the bar is the model's whole window, and the fill is the tokens in
+# context. Since Claude Code 2.1.346 used_percentage is relative to the
+# autocompact window, so it moves when that setting changes; it is only a
+# fallback for input without current_usage.
+if ! [[ "$tokens" =~ ^[0-9]{1,12}$ ]]; then
+    [[ "$used" =~ ^[0-9]+([.][0-9]+)?$ && ${#used} -le 16 ]] || used=0
+    tokens=$(awk -v p="$used" -v w="$win" 'BEGIN{printf "%d", p*w/100}')
+fi
+tokens=$((10#$tokens))
 
 # Palette
 SAGE='\033[38;5;108m'; AMBER='\033[38;5;179m'; TERRA='\033[38;5;173m'
 WARM_RED='\033[38;5;131m'; MARK='\033[1;97m'
 GREY='\033[38;5;240m'; DIM='\033[2m'; RESET='\033[0m'
 
-# Color by input fill — on a 1M window this is effectively the total
-if   (( used_int >= 80 )); then COLOR=$WARM_RED
-elif (( used_int >= 75 )); then COLOR=$TERRA
-elif (( used_int >= 50 )); then COLOR=$AMBER
-else                             COLOR=$SAGE
-fi
-
 bar_width=20
-in_cells=$(( used_int * bar_width / 100 ))
+in_cells=0
+(( win > 0 )) && in_cells=$(( tokens * bar_width / win ))
 (( in_cells > bar_width )) && in_cells=$bar_width
 empty=$(( bar_width - in_cells ))
 
 # Build bars by string repetition — NOT `tr`, which byte-splits the
 # 3-byte block glyphs in a non-UTF-8 locale and yields � replacement chars.
 repeat() { local n=$1 s=$2 out=''; while (( n-- > 0 )); do out+=$s; done; printf '%s' "$out"; }
-bar_in=$(repeat    "$in_cells" '█')
-bar_empty=$(repeat "$empty"    '░')
 
+# The label and colour show progress to the compaction point (the window when
+# autocompact is off); ~ marks an estimated point.
+limit=$win; approx=0; m=-1
 # Autocompact marker: applied live command > session runtime trigger > the
 # existing env/flag/settings/default lookup. Runtime triggers already include
 # the reserve; compact_pending and applied_to describe other launches.
@@ -265,11 +267,14 @@ if (( win > 0 && auto )); then
         compact_window=$cfg
         (( compact_window < 100000 )) && compact_window=100000
         (( compact_window > win )) && compact_window=$win
-    elif (( win >= 1000000 )); then compact_window=1000000
+    elif (( win >= 1000000 )); then
+        # The auto setting: Claude Code 2.1.346 announces "Autocompact is on
+        # auto, near 400k, for your 1M models" but does not report the value.
+        compact_window=400000; approx=1
     else compact_window=$win
     fi
     if [[ -n "$live" && "$live" != auto ]]; then
-        compact_window=$((10#$live))
+        compact_window=$((10#$live)); approx=0
         (( compact_window > win )) && compact_window=$win
     fi
     # Claude Code 2.1.321 transcript compactMetadata.preTokens: windows of
@@ -283,16 +288,43 @@ if (( win > 0 && auto )); then
     fi
     # A native reset returns to settings/defaults. The recorded trigger is
     # authoritative only while no live command has replaced its launch setting.
-    [[ -n "$recorded" && -z "$live" ]] && thr=$recorded
+    [[ -n "$recorded" && -z "$live" ]] && thr=$recorded && approx=0
     (( thr > win )) && thr=$win
     (( thr < 0 )) && thr=0
+    limit=$thr
     thr_pct=$(( thr * 100 / win ))
     m=$(( thr_pct * bar_width / 100 )); (( m > bar_width - 1 )) && m=$(( bar_width - 1 ))
-    if (( m < in_cells )); then
-        bar_in="$(repeat "$m" '█')${MARK}│${COLOR}$(repeat $(( in_cells - m - 1 )) '█')"
+fi
+
+pct=0
+(( limit > 0 )) && pct=$(( tokens * 100 / limit ))
+if   (( pct >= 80 )); then COLOR=$WARM_RED
+elif (( pct >= 75 )); then COLOR=$TERRA
+elif (( pct >= 50 )); then COLOR=$AMBER
+else                       COLOR=$SAGE
+fi
+bar_in=$(repeat    "$in_cells" '█')
+bar_empty=$(repeat "$empty"    '░')
+if (( m >= 0 && m < in_cells )); then
+    bar_in="$(repeat "$m" '█')${MARK}│${COLOR}$(repeat $(( in_cells - m - 1 )) '█')"
+elif (( m >= 0 )); then
+    bar_empty="$(repeat $(( m - in_cells )) '░')${MARK}│${GREY}$(repeat $(( bar_width - m - 1 )) '░')"
+fi
+
+# 34100 -> 34k, 1000000 -> 1M, 1250000 -> 1.3M
+fmt_tokens() {
+    local n=$1 t
+    if (( n >= 999500 )); then
+        t=$(( (n + 50000) / 100000 ))
+        if (( t % 10 )); then printf '%d.%dM' $(( t / 10 )) $(( t % 10 )); else printf '%dM' $(( t / 10 )); fi
     else
-        bar_empty="$(repeat $(( m - in_cells )) '░')${MARK}│${GREY}$(repeat $(( bar_width - m - 1 )) '░')"
+        printf '%dk' $(( (n + 500) / 1000 ))
     fi
+}
+label=$(fmt_tokens "$tokens")
+if (( limit > 0 )); then
+    label+=/; (( approx )) && label+='~'
+    label+=$(fmt_tokens "$limit")
 fi
 
 # Agent's live shell cwd: project-relative when inside the project,
@@ -308,8 +340,8 @@ if [[ -n "$cur" ]]; then
     fi
 fi
 
-printf '%b%b%b%b%b %b%d%%%b %b· %s%b' \
+printf '%b%b%b%b%b %b%s%b %b· %s%b' \
     "$COLOR" "$bar_in" "$GREY" "$bar_empty" "$RESET" \
-    "$COLOR" "$used_int" "$RESET" \
+    "$COLOR" "$label" "$RESET" \
     "$DIM" "$model" "$RESET"
 [[ -n "$dir_lbl" ]] && printf ' %b·%b %b%s%b' "$DIM" "$RESET" "$DIR_COLOR" "$dir_lbl" "$RESET"

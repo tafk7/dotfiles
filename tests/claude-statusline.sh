@@ -51,11 +51,11 @@ command_result() {
         "$TEST_REPO_ROOT/tests/fixtures/claude-autocompact.jsonl" >> "$transcript"
 }
 
-marker 19 'no record or live command: default 967k trigger'
+marker 7 'no record or live command: auto estimate, 400k window less reserve'
 write_record "$sid"
 marker 3 'record supplies the applied 150k trigger, ignoring pending tuning'
 write_record another-session
-marker 19 'a record for another session is ignored'
+marker 7 'a record for another session is ignored'
 write_record "$sid"
 original_input=$input
 input=$(printf '%s' "$input" | jq '.model={id:"claude-opus-5-5",display_name:"Opus 5.5"}')
@@ -156,11 +156,11 @@ marker 5 'valid command survives damaged JSONL: 250k trigger'
 printf '\n' > "$transcript"
 marker 3 'truncated transcript invalidates the override cache'
 command_result auto
-marker 19 'native reset clears the recorded launch override'
+marker 7 'native reset clears the recorded launch override'
 cat >> "$transcript" <<'JSONL'
 {"type":"user","message":{"content":"<local-command-stdout>Auto-compact window for Sonnet 5.5: 183k tokens (from settings)\nAuto-compact summarizes the conversation when context usage approaches this limit. The actual threshold is the minimum of this setting and your model's maximum context window.\nThe auto setting picks a window tuned for your model and is strongly recommended for the best cost and performance.</local-command-stdout>"}}
 JSONL
-marker 19 'bare autocompact reports state and leaves the applied override alone'
+marker 7 'bare autocompact reports state and leaves the applied override alone'
 
 # A smaller model output reservation is used for live windows when recorded.
 printf '\n' > "$transcript"
@@ -276,7 +276,7 @@ mkdir -p "$project/.runtime/compact"
 record="$project/.runtime/compact/$key.json"
 write_record "$sid"
 printf '[other]\n' > "$project/project.toml"
-marker 19 'project.toml without a desk table is ignored'
+marker 7 'project.toml without a desk table is ignored'
 printf '[desk] # configuration\n' > "$project/project.toml"
 marker 3 'nearest project desk fallback'
 input=$(printf '%s' "$input" | jq --arg p "$project/nested" '.workspace.project_dir=$p')
@@ -291,15 +291,15 @@ marker 3 'desk fallback walks past a worktree copy of the desk'
 input=$(printf '%s' "$input" | jq --arg p "$project/nested" '.workspace.project_dir=$p')
 
 printf '{broken}\n' > "$record"
-marker 19 'malformed runtime record is ignored'
+marker 7 'malformed runtime record is ignored'
 printf '{"session":"%s","harness":"codex","compaction":{"trigger":150000}}\n' "$sid" > "$record"
-marker 19 'another harness is ignored'
+marker 7 'another harness is ignored'
 printf '{broken}\n' > "$HOME/.claude/settings.json"
-marker 19 'malformed settings are ignored'
+marker 7 'malformed settings are ignored'
 printf '[1,2,3]\n' > "$record"
-marker 19 'non-object runtime is ignored'
+marker 7 'non-object runtime is ignored'
 printf '{"session":"%s","harness":"claude","compaction":{"trigger":"1;exit","reservation":{}}}\n' "$sid" > "$record"
-marker 19 'invalid runtime fields are ignored'
+marker 7 'invalid runtime fields are ignored'
 write_record "$sid"
 export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50
 marker 3 'record trigger already describes the applied compaction point'
@@ -308,26 +308,53 @@ unset CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
 # Optional state may be missing, unreadable, or unwritable.
 printf 'not a directory\n' > "$TEST_ROOT/no-cache"
 export XDG_CACHE_HOME="$TEST_ROOT/no-cache"
-command_result 383k
-marker 7 'unwritable cache does not break live commands'
+command_result 633k
+marker 12 'unwritable cache does not break live commands'
 chmod 000 "$transcript" "$record"
-marker 19 'unreadable transcript and record are ignored'
+marker 7 'unreadable transcript and record are ignored'
 chmod 600 "$transcript" "$record"
 export DISABLE_AUTO_COMPACT=1
 line=$(render)
 [[ "${line%% *}" != *│* ]] || fail 'disabled autocompact still draws a marker'
 unset DISABLE_AUTO_COMPACT
-input=$(printf '%s' "$input" | jq '.context_window.used_percentage=50')
-marker 7 'marker also replaces a filled cell'
+input=$(printf '%s' "$input" | jq '.context_window.used_percentage=70')
+marker 12 'marker also replaces a filled cell'
 input=$(printf '%s' "$input" | jq 'del(.session_id) | .context_window={used_percentage:0,context_window_size:200000}')
 marker 16 'no session id: unchanged 200k default at 167k'
+# One scale: the fill and label come from the token counts, never from
+# used_percentage, which Claude Code measures against the autocompact window.
+base='{"model":{"display_name":"Fable 5.2"},"context_window":{"context_window_size":1000000,
+    "current_usage":{"input_tokens":4100,"cache_creation_input_tokens":30000,"cache_read_input_tokens":215900}}}'
+for pct in 3 7 11 83; do
+    input=$(jq -c --argjson p "$pct" '.context_window.used_percentage=$p' <<< "$base")
+    line=$(render)
+    assert_eq "${line%% · *}" '█████░░│░░░░░░░░░░░░ 250k/~367k' "fill ignores used_percentage $pct"
+done
+raw=$(printf '%s\n' "$input" | bash "$TEST_REPO_ROOT/configs/ai/claude/statusline.sh") || true
+[[ "$raw" == $'\033[38;5;179m'* ]] || fail 'colour follows progress to compaction: 68% is amber'
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=300k
+line=$(render)
+assert_eq "${line%% · *}" '█████│░░░░░░░░░░░░░░ 250k/267k' 'explicit window: exact compaction point, marker inside the fill'
+raw=$(printf '%s\n' "$input" | bash "$TEST_REPO_ROOT/configs/ai/claude/statusline.sh") || true
+[[ "$raw" == $'\033[38;5;131m'* ]] || fail 'colour follows progress to compaction: 93% is red'
+unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
+export DISABLE_AUTO_COMPACT=1
+line=$(render)
+assert_eq "${line%% · *}" '█████░░░░░░░░░░░░░░░ 250k/1M' 'autocompact off: progress to the window'
+unset DISABLE_AUTO_COMPACT
+input=$(jq -c '.context_window.context_window_size=200000 | .context_window.current_usage.cache_read_input_tokens=115900' <<< "$base")
+line=$(render)
+assert_eq "${line%% · *}" '███████████████░│░░░ 150k/167k' 'a 200k window compacts near its size, not at an estimate'
+input=$(jq -c '.context_window={context_window_size:1000000, used_percentage:25}' <<< "$base")
+line=$(render)
+assert_eq "${line%% · *}" '█████░░│░░░░░░░░░░░░ 250k/~367k' 'input without current_usage falls back to used_percentage'
 input='{"context_window":{"used_percentage":"..","context_window_size":"1;exit"}}'
 line=$(render)
-[[ "$line" == *'0% · unknown'* ]] || fail 'malformed fields broke the line'
+[[ "$line" == *'0k · unknown'* ]] || fail 'malformed fields broke the line'
 input='{broken}'
 line=$(render)
-[[ "$line" == *'0% · unknown'* ]] || fail 'malformed input broke the line'
+[[ "$line" == *'0k · unknown'* ]] || fail 'malformed input broke the line'
 input='[]'
 line=$(render)
-[[ "$line" == *'0% · unknown'* ]] || fail 'non-object input broke the line'
+[[ "$line" == *'0k · unknown'* ]] || fail 'non-object input broke the line'
 printf 'claude-statusline: all tests passed\n'
