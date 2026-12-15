@@ -85,8 +85,8 @@ empty=$(( bar_width - in_cells ))
 repeat() { local n=$1 s=$2 out=''; while (( n-- > 0 )); do out+=$s; done; printf '%s' "$out"; }
 
 # The label and colour show progress to the compaction point (the window when
-# autocompact is off); ~ marks an estimated point.
-limit=$win; approx=0; m=-1
+# autocompact is off, or on auto, whose point is unknown: the label says auto).
+limit=$win; on_auto=0; m=-1
 # Autocompact marker: applied live command > session runtime trigger > the
 # existing env/flag/settings/default lookup. Runtime triggers already include
 # the reserve; compact_pending and applied_to describe other launches.
@@ -268,13 +268,14 @@ if (( win > 0 && auto )); then
         (( compact_window < 100000 )) && compact_window=100000
         (( compact_window > win )) && compact_window=$win
     elif (( win >= 1000000 )); then
-        # The auto setting: Claude Code 2.1.346 announces "Autocompact is on
-        # auto, near 400k, for your 1M models" but does not report the value.
-        compact_window=400000; approx=1
+        # The auto setting. Claude Code tunes it per model (400k on current 1M
+        # models), raises it for some conversations, and does not report it,
+        # so the bar draws no marker rather than a guess.
+        compact_window=$win; on_auto=1
     else compact_window=$win
     fi
     if [[ -n "$live" && "$live" != auto ]]; then
-        compact_window=$((10#$live)); approx=0
+        compact_window=$((10#$live)); on_auto=0
         (( compact_window > win )) && compact_window=$win
     fi
     # Claude Code 2.1.321 transcript compactMetadata.preTokens: windows of
@@ -288,12 +289,14 @@ if (( win > 0 && auto )); then
     fi
     # A native reset returns to settings/defaults. The recorded trigger is
     # authoritative only while no live command has replaced its launch setting.
-    [[ -n "$recorded" && -z "$live" ]] && thr=$recorded && approx=0
+    [[ -n "$recorded" && -z "$live" ]] && thr=$recorded && on_auto=0
     (( thr > win )) && thr=$win
     (( thr < 0 )) && thr=0
-    limit=$thr
-    thr_pct=$(( thr * 100 / win ))
-    m=$(( thr_pct * bar_width / 100 )); (( m > bar_width - 1 )) && m=$(( bar_width - 1 ))
+    if (( ! on_auto )); then
+        limit=$thr
+        thr_pct=$(( thr * 100 / win ))
+        m=$(( thr_pct * bar_width / 100 )); (( m > bar_width - 1 )) && m=$(( bar_width - 1 ))
+    fi
 fi
 
 pct=0
@@ -323,8 +326,9 @@ fmt_tokens() {
 }
 label=$(fmt_tokens "$tokens")
 if (( limit > 0 )); then
-    label+=/; (( approx )) && label+='~'
-    label+=$(fmt_tokens "$limit")
+    if (( on_auto )); then label+="/$AMBER"auto
+    else label+=/$(fmt_tokens "$limit")
+    fi
 fi
 
 # Agent's live shell cwd: project-relative when inside the project,
@@ -340,7 +344,7 @@ if [[ -n "$cur" ]]; then
     fi
 fi
 
-printf '%b%b%b%b%b %b%s%b %b· %s%b' \
+printf '%b%b%b%b%b %b%b%b %b· %s%b' \
     "$COLOR" "$bar_in" "$GREY" "$bar_empty" "$RESET" \
     "$COLOR" "$label" "$RESET" \
     "$DIM" "$model" "$RESET"

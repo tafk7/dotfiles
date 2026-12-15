@@ -35,6 +35,12 @@ marker() {
     assert_eq "${#before}" "$1" "$2"
     assert_eq "${#bar}" 20 'bar width'
 }
+nomarker() {
+    local line
+    line=$(render)
+    [[ "${line%% *}" != *│* ]] || fail "$1: unexpected marker: $line"
+    [[ "$line" == *'/auto · '* ]] || fail "$1: missing the auto label: $line"
+}
 write_record() {
     jq -nc --arg sid "$1" '{session: $sid, harness: "claude", compaction: {
         trigger: 150000, window: 183000, reservation: 33000, source: "seat:primary"},
@@ -51,11 +57,11 @@ command_result() {
         "$TEST_REPO_ROOT/tests/fixtures/claude-autocompact.jsonl" >> "$transcript"
 }
 
-marker 7 'no record or live command: auto estimate, 400k window less reserve'
+nomarker 'no record or live command: auto, whose point is unknown'
 write_record "$sid"
 marker 3 'record supplies the applied 150k trigger, ignoring pending tuning'
 write_record another-session
-marker 7 'a record for another session is ignored'
+nomarker 'a record for another session is ignored'
 write_record "$sid"
 original_input=$input
 input=$(printf '%s' "$input" | jq '.model={id:"claude-opus-5-5",display_name:"Opus 5.5"}')
@@ -156,11 +162,11 @@ marker 5 'valid command survives damaged JSONL: 250k trigger'
 printf '\n' > "$transcript"
 marker 3 'truncated transcript invalidates the override cache'
 command_result auto
-marker 7 'native reset clears the recorded launch override'
+nomarker 'native reset clears the recorded launch override'
 cat >> "$transcript" <<'JSONL'
 {"type":"user","message":{"content":"<local-command-stdout>Auto-compact window for Sonnet 5.5: 183k tokens (from settings)\nAuto-compact summarizes the conversation when context usage approaches this limit. The actual threshold is the minimum of this setting and your model's maximum context window.\nThe auto setting picks a window tuned for your model and is strongly recommended for the best cost and performance.</local-command-stdout>"}}
 JSONL
-marker 7 'bare autocompact reports state and leaves the applied override alone'
+nomarker 'bare autocompact reports state and leaves the applied override alone'
 
 # A smaller model output reservation is used for live windows when recorded.
 printf '\n' > "$transcript"
@@ -276,7 +282,7 @@ mkdir -p "$project/.runtime/compact"
 record="$project/.runtime/compact/$key.json"
 write_record "$sid"
 printf '[other]\n' > "$project/project.toml"
-marker 7 'project.toml without a desk table is ignored'
+nomarker 'project.toml without a desk table is ignored'
 printf '[desk] # configuration\n' > "$project/project.toml"
 marker 3 'nearest project desk fallback'
 input=$(printf '%s' "$input" | jq --arg p "$project/nested" '.workspace.project_dir=$p')
@@ -291,15 +297,15 @@ marker 3 'desk fallback walks past a worktree copy of the desk'
 input=$(printf '%s' "$input" | jq --arg p "$project/nested" '.workspace.project_dir=$p')
 
 printf '{broken}\n' > "$record"
-marker 7 'malformed runtime record is ignored'
+nomarker 'malformed runtime record is ignored'
 printf '{"session":"%s","harness":"codex","compaction":{"trigger":150000}}\n' "$sid" > "$record"
-marker 7 'another harness is ignored'
+nomarker 'another harness is ignored'
 printf '{broken}\n' > "$HOME/.claude/settings.json"
-marker 7 'malformed settings are ignored'
+nomarker 'malformed settings are ignored'
 printf '[1,2,3]\n' > "$record"
-marker 7 'non-object runtime is ignored'
+nomarker 'non-object runtime is ignored'
 printf '{"session":"%s","harness":"claude","compaction":{"trigger":"1;exit","reservation":{}}}\n' "$sid" > "$record"
-marker 7 'invalid runtime fields are ignored'
+nomarker 'invalid runtime fields are ignored'
 write_record "$sid"
 export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50
 marker 3 'record trigger already describes the applied compaction point'
@@ -311,7 +317,7 @@ export XDG_CACHE_HOME="$TEST_ROOT/no-cache"
 command_result 633k
 marker 12 'unwritable cache does not break live commands'
 chmod 000 "$transcript" "$record"
-marker 7 'unreadable transcript and record are ignored'
+nomarker 'unreadable transcript and record are ignored'
 chmod 600 "$transcript" "$record"
 export DISABLE_AUTO_COMPACT=1
 line=$(render)
@@ -328,10 +334,11 @@ base='{"model":{"display_name":"Fable 5.2"},"context_window":{"context_window_si
 for pct in 3 7 11 83; do
     input=$(jq -c --argjson p "$pct" '.context_window.used_percentage=$p' <<< "$base")
     line=$(render)
-    assert_eq "${line%% · *}" '█████░░│░░░░░░░░░░░░ 250k/~367k' "fill ignores used_percentage $pct"
+    assert_eq "${line%% · *}" '█████░░░░░░░░░░░░░░░ 250k/auto' "fill ignores used_percentage $pct"
 done
 raw=$(printf '%s\n' "$input" | bash "$TEST_REPO_ROOT/configs/ai/claude/statusline.sh") || true
-[[ "$raw" == $'\033[38;5;179m'* ]] || fail 'colour follows progress to compaction: 68% is amber'
+[[ "$raw" == $'\033[38;5;108m'* && "$raw" == *$'\033[38;5;179mauto'* ]] ||
+    fail 'on auto: the bar is coloured by the window and the auto label is amber'
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=300k
 line=$(render)
 assert_eq "${line%% · *}" '█████│░░░░░░░░░░░░░░ 250k/267k' 'explicit window: exact compaction point, marker inside the fill'
@@ -347,7 +354,7 @@ line=$(render)
 assert_eq "${line%% · *}" '███████████████░│░░░ 150k/167k' 'a 200k window compacts near its size, not at an estimate'
 input=$(jq -c '.context_window={context_window_size:1000000, used_percentage:25}' <<< "$base")
 line=$(render)
-assert_eq "${line%% · *}" '█████░░│░░░░░░░░░░░░ 250k/~367k' 'input without current_usage falls back to used_percentage'
+assert_eq "${line%% · *}" '█████░░░░░░░░░░░░░░░ 250k/auto' 'input without current_usage falls back to used_percentage'
 input='{"context_window":{"used_percentage":"..","context_window_size":"1;exit"}}'
 line=$(render)
 [[ "$line" == *'0k · unknown'* ]] || fail 'malformed fields broke the line'
