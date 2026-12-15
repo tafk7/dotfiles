@@ -43,6 +43,7 @@ tmux│PgUp│Shell pane: copy mode a page up (exits at the bottom); apps scroll
 tmux│Shift+PgUp / Shift+PgDn│Scroll a few lines anywhere: shells, Claude, Codex, OpenCode, a compose pane's agent│bin/tmux-scroll (@scroll-lines, default 3)
 tmux│Ctrl+Home│Shell pane: copy mode at the top of history; apps get the key│copy-mode -e; history-top / send-keys C-Home
 tmux│Alt+1-0│Jump to window by number (no prefix)│select-window -t N
+tmux│Alt+J│Jump to any window in any session: type part of its number, name or folder (fzf popup)│bin/tmux-jump
 tmux│Alt+Shift+W│Window picker tree view│choose-tree -Zw
 tmux│Alt+Shift+T│Insert new window after current (inherits current path)│new-window -a -c #{pane_current_path}
 tmux│Alt+V│Open a compose pane (Neovim) under this pane, or switch focus between them│bin/tmux-compose toggle

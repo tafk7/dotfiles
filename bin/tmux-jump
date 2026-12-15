@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Alt+J (configs/tmux.conf): jump to any window in any session. An fzf popup
+# lists every window by number, name and folder (and session, when there is
+# more than one); a few letters or a window number narrow it, and Enter moves
+# CLIENT there. Esc leaves everything as it was.
+#
+# Usage: tmux-jump [CLIENT]
+#
+# display-popup does not expand formats in its command, so the binding cannot
+# name the client; without CLIENT the most recently active one is the client
+# that just pressed Alt+J.
+
+set -uo pipefail
+
+command -v fzf >/dev/null 2>&1 || { echo "tmux-jump: fzf not found" >&2; exit 1; }
+
+# The client and where it is now. display-message -c does not set the format's
+# session, so ask list-clients, whose session and window are the client's.
+read -r client here < <(tmux list-clients -F $'#{client_activity}\t#{client_name}\t#{session_id}:#{window_id}' 2>/dev/null |
+    awk -F '\t' -v c="${1:-}" 'c == "" || $2 == c { print $1 "\t" $2 "\t" $3 }' | sort -rn | cut -f2- | head -n 1)
+[[ -n "${client:-}" ]] || { echo "tmux-jump: no tmux client${1:+ named $1}" >&2; exit 1; }
+sessions=$(tmux list-sessions -F x 2>/dev/null | wc -l)
+
+# One line per window: its target, a tab, then what fzf shows and matches.
+lines=() pos=1 n=0
+while IFS=$'\t' read -r target session index name path; do
+    n=$(( n + 1 ))
+    [[ "$target" == "$here" ]] && pos=$n
+    [[ "$path" == "$HOME" || "$path" == "$HOME"/* ]] && path="~${path#"$HOME"}"
+    label=$index; (( sessions > 1 )) && label="$session:$index"
+    lines+=("$(printf '%s\t%-6s %-16s %s' "$target" "$label" "$name" "$path")")
+done < <(tmux list-windows -a -F \
+    $'#{session_id}:#{window_id}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_path}' 2>/dev/null)
+(( n )) || exit 0
+
+choice=$(printf '%s\n' "${lines[@]}" | fzf --reverse --no-multi --no-info --prompt='jump> ' \
+    --delimiter=$'\t' --with-nth=2 --bind="load:pos($pos)") || exit 0
+tmux switch-client -c "$client" -t "${choice%%$'\t'*}"
