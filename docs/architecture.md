@@ -349,6 +349,10 @@ marketplace packages are self-contained copies generated from `plugins/shared/`
 and wire themselves when their session hook runs. Disabling agent-badge unwires
 the live tmux fragments without deleting AI configuration or session data.
 
+`bin/agents` lists the agents and goes to them by reading the badge's pane
+options (`@cc_pane_state`, `@cc_pane_since`, `@cc_pane_agents`); it changes
+none of them, and lists an agent without them as having no state.
+
 ## Repository layout
 
 ```text

@@ -180,6 +180,12 @@ yo <command>              # print output and copy it to the clipboard
   queue a message (Alt+Enter), start a new line (Ctrl+J) and paste a
   screenshot (Ctrl+Alt+V).
   WezTerm's fullscreen is Ctrl+Shift+Enter and its font size Ctrl+Shift+=/-/0.
+- **Agents:** `agents` lists every coding agent in every tmux session, the
+  ones that need you first, with its state, repository, branch and pane.
+  `agents next` goes to the next one that needs you, and `agents pick` to the
+  one you choose. No key is bound;
+  [docs/customization.md](docs/customization.md#agent-list-agents) has the
+  lines for a popup and a jump.
 - **Key map:** `keymap open` maps every key across the Defy, Windows,
   WezTerm, tmux and the pane programs: who takes each chord, what it costs to
   press, and where sibling programs disagree. `keymap why CHORD` traces one

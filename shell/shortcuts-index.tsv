@@ -237,6 +237,9 @@ shell│ta│Attach to existing tmux session│tmux attach -t
 shell│tr│Resume most recently used tmux session (no args)│tmux attach-session
 shell│tl│List all tmux sessions│tmux list-sessions
 shell│tk│Kill specific tmux session│tmux kill-session -t
+shell│agents│List the coding agents in every tmux session, the ones that need you first│bin/agents
+shell│agents next│Go to the pane of the next agent that needs you; again for the one after│bin/agents next
+shell│agents pick│The list, then the pane of the agent whose key you press (docs/customization.md binds it to a popup)│bin/agents pick
 # History
 shell│h│Show command history│history
 shell│hgrep│Search command history│history | grep

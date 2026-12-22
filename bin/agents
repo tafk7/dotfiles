@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+# List the coding agents in every tmux session, the ones that need you first, and go to one.
+"""List the coding agents in every tmux session, the ones that need you first.
+
+    agents          print the list
+    agents pick     print it, and go to the agent whose key you press
+    agents next     go to the next agent that needs you; again for the one after
+
+A row is one pane running claude, codex, opencode or pi, in the order of whose
+turn it is: yours at the top, the agent's below.
+
+  STATE       needs       waiting for your answer to a permission prompt
+              done        finished, and you haven't looked yet
+              idle        at rest: finished and seen, interrupted, or just started
+              subagents   finished, with subagents still running (Claude only)
+              compacting  compacting its context
+              working     in a turn
+              -           no agent badge to read it from
+  AGENT       the program
+  WHERE       session:window.pane; * marks the pane you are in, and prefix+q
+              shows the numbers of the panes in a window
+  REPOSITORY  the checkout it is in, or its directory outside one
+  BRANCH      its branch, or @commit
+  LAST        time since the badge last heard from it: it finished, asked, or
+              began its turn (Codex: used a tool)
+  TITLE       the title the agent gave its pane
+
+The states are the agent badge's (plugins/shared), so an agent without the
+badge, as OpenCode and pi are, is listed without one.
+
+`agents next` goes to the agent that has waited longest for an answer, then to
+the one that finished first, in any session. An agent left unanswered comes
+round again after the others. When none is left it goes through the ones at
+rest in the window you are in: looking at a window counts as seeing every agent
+in it, so there `idle` can be a turn that has just finished. It never goes to
+one that is working. Outside tmux, `next` and `pick` attach to the agent's session.
+
+No key is bound. Lines for ~/.tmux.local.conf are in docs/customization.md.
+"""
+
+import functools
+import os
+import subprocess
+import sys
+import termios
+import time
+import tty
+import unicodedata
+
+AGENTS = ("claude", "codex", "opencode", "pi")  # as configs/tmux.conf has them
+SUBAGENT_TTL = 1800  # as the badge's SUB_TTL
+# The badge's states under the names used here, in the list's order.
+STATES = {"needs": "needs", "done": "done", "idle": "idle", "waiting": "subagents", "busy": "compacting",
+          "working": "working", "thinking": "working", "": "-"}
+ORDER = list(dict.fromkeys(STATES.values()))
+KEYS = "123456789abcdefghijklmnoprstuvwxyz"  # no q, which closes
+HEADER = ("STATE", "AGENT", "WHERE", "REPOSITORY", "BRANCH", "LAST", "TITLE")
+
+# What `next` keeps, as pane options. Each names the stop it is about by the
+# badge's time for it, so a new turn makes it void.
+WENT = "@agents_went"  # "SINCE WHEN": `agents` took you there, or left from there, at WHEN
+DUE = "@agents_due"  # "SINCE": finished, and seen only because `agents` went to a pane beside it
+
+FIELDS = ("pane_tty", "session_id", "window_id", "pane_id", "pane_current_command", "session_name", "window_index",
+          "pane_index", "@cc_pane_state", "@cc_pane_since", "@cc_pane_agents", WENT, DUE, "host", "pane_current_path",
+          "pane_title")
+
+
+class Failure(Exception):
+    pass
+
+
+def tmux(*args):
+    # -u: without it, tmux gives a caller in the C locale "_" for a tab.
+    try:
+        return subprocess.run(["tmux", "-u", *args], capture_output=True, encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        raise Failure("tmux is not installed") from None
+
+
+def number(text):
+    return int(text) if text.isdigit() else 0
+
+
+class Agent:
+    def __init__(self, pane, here):
+        self.pane = pane["pane_id"]
+        self.window = pane["window_id"]
+        self.name = pane["pane_current_command"]
+        self.here = self.pane == here
+        self.where = f"{pane['session_name']}:{pane['window_index']}.{pane['pane_index']}" + "*" * self.here
+        self.path = pane["pane_current_path"]
+        # tmux titles a pane with the host's name until its program does.
+        self.title = "" if pane["pane_title"] == pane["host"] else pane["pane_title"]
+        self.since = number(pane["@cc_pane_since"])
+        went, _, when = pane[WENT].partition(" ")
+        self.went = float(when) if when and went == pane["@cc_pane_since"] else 0
+        self.state = STATES.get(pane["@cc_pane_state"], "-")
+        if self.state == "idle" and pane[DUE] and pane[DUE] == pane["@cc_pane_since"] and not self.went:
+            self.state = "done"
+        elif self.state == "done" and (self.went or self.here):
+            self.state = "idle"
+        self.unseen = self.state == "done"
+        # The badge keeps its subagents as ID:STARTED, and believes each for SUBAGENT_TTL.
+        started = [number(entry.rpartition(":")[2]) for entry in pane["@cc_pane_agents"].split()]
+        running = time.time() - max(started, default=0) <= SUBAGENT_TTL
+        if running and self.name == "claude" and self.state in ("done", "idle"):
+            self.state = "subagents"
+
+    def glyph(self):
+        """The badge's glyph for it, and its color."""
+        glyph, color = {"claude": ("✻", "38;2;217;119;87"),
+                        "codex": ("✾", "38;2;59;130;246")}.get(self.name, ("·", "90"))
+        return {"needs": ("◆", "31"), "done": ("●", "32"), "subagents": (glyph, "33"), "compacting": ("◐", color),
+                "working": (glyph, color)}.get(self.state, (glyph, "90"))
+
+
+class Server:
+    """The tmux server, its agents, and where the caller is in it."""
+
+    def __init__(self):
+        listed = tmux("list-panes", "-a", "-F", "\t".join(f"#{{{field}}}" for field in FIELDS))
+        panes = [dict(zip(FIELDS, line.split("\t", len(FIELDS) - 1))) for line in listed.stdout.splitlines()]
+        panes = [pane for pane in panes if len(pane) == len(FIELDS)]
+
+        # The caller is in the pane whose terminal it has. A key's run-shell and
+        # a popup are in none, and TMUX_PANE can be another server's there (the
+        # one this server was started in): they are where the session is that
+        # tmux names at the end of TMUX.
+        terminal = next((os.ttyname(fd) for fd in (0, 1, 2) if os.isatty(fd)), None)
+        self.in_pane = next((pane["pane_id"] for pane in panes if pane["pane_tty"] == terminal), None)
+        self.client = here = window = session = ""
+        if os.environ.get("TMUX"):
+            place = tmux("display-message", "-p", "-t", self.in_pane or f"${os.environ['TMUX'].rpartition(',')[2]}:",
+                         "#{pane_id}\t#{window_id}\t#{session_id}\t#{client_name}").stdout
+            here, window, session, self.client = (place.rstrip("\n").split("\t") + [""] * 4)[:4]
+        self.window = window
+
+        # A window linked into two sessions lists its panes twice: keep the
+        # one in the caller's session.
+        agents = {}
+        for pane in sorted(panes, key=lambda pane: pane["session_id"] != session):
+            if pane["pane_current_command"] in AGENTS:
+                agents.setdefault(pane["pane_id"], Agent(pane, here))
+        self.agents = sorted(agents.values(), key=lambda agent: (
+            ORDER.index(agent.state), agent.since if agent.state in ("needs", "done") else -agent.since))
+
+    def next(self):
+        """The agent `agents next` goes to, or None."""
+        ranked = []
+        for agent in self.agents:
+            if agent.here:
+                continue
+            if agent.state == "needs":
+                ranked.append((2 if agent.went else 0, agent.went, agent.since, agent))
+            elif agent.state == "done":
+                ranked.append((1, 0, agent.since, agent))
+            elif agent.state == "idle" and agent.window == self.window:
+                ranked.append((3, agent.went, -agent.since, agent))
+        return min(ranked, key=lambda entry: entry[:3])[3] if ranked else None
+
+    def go(self, agent):
+        for other in self.agents:
+            if other is agent or other.here:
+                tmux("set-option", "-p", "-t", other.pane, WENT, f"{other.since} {time.time()}")
+            elif other.window == agent.window and other.unseen:
+                tmux("set-option", "-p", "-t", other.pane, DUE, str(other.since))
+        if not os.environ.get("TMUX"):
+            sys.stdout.flush()
+            os.execvp("tmux", ["tmux", "attach-session", "-t", agent.pane])
+        moved = tmux("switch-client", "-c", self.client, "-t", agent.pane)
+        if moved.returncode:
+            raise Failure(f"can't go to {agent.where}: {moved.stderr.strip()}")
+
+    def say(self, text):
+        """Say TEXT where the caller sees it, and return the exit status."""
+        if self.client and not self.in_pane:
+            # A key's run-shell has no terminal, and a popup's is about to
+            # close. tmux would cover the message with a status that isn't 0.
+            tmux("display-message", "-c", self.client, f"agents: {text}".replace("#", "##").replace("%", "%%"))
+            return 0
+        print(f"agents: {text}", file=sys.stderr)
+        return 1
+
+    def nothing(self):
+        if not self.agents:
+            return "no coding agent is running in tmux"
+        others = [agent.state for agent in self.agents if not agent.here]
+        if not others:
+            return "no other agent is running in tmux"
+        counts = [f"{others.count(state)} {'without a badge' if state == '-' else state}"
+                  for state in ORDER if state in others]
+        return f"no {'other ' * (len(others) < len(self.agents))}agent needs you ({', '.join(counts)})"
+
+
+@functools.lru_cache(maxsize=None)
+def checkout(path):
+    """The repository and branch of PATH; outside a repository, its directory."""
+    def git(*args):
+        return subprocess.run(["git", "-C", path, "rev-parse", *args], capture_output=True, encoding="utf-8",
+                              errors="replace").stdout.splitlines()
+    try:
+        top, branch = (git("--show-toplevel", "--abbrev-ref", "HEAD") + ["", ""])[:2]
+        if top and branch == "HEAD":
+            branch = "".join("@" + commit for commit in git("--short", "HEAD")[:1])
+    except FileNotFoundError:
+        top = branch = ""
+    directory = "~" if path == os.path.expanduser("~") else os.path.basename(path) or path
+    return os.path.basename(top) or directory, branch
+
+
+def ago(since):
+    if not since:
+        return "-"
+    minutes = max(0, int(time.time()) - since) // 60
+    if minutes < 60:
+        return f"{minutes}m" if minutes else "now"
+    return f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // 1440}d"
+
+
+def cells(text):
+    """How many terminal cells TEXT takes."""
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me") else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in text)
+
+
+def fit(text, width):
+    """TEXT padded or cut to WIDTH cells."""
+    if cells(text) > width:
+        while text and cells(text) > width - 1:
+            text = text[:-1]
+        text += "…" if width else ""
+    return text + " " * (width - cells(text))
+
+
+def table(agents, width=None, color=False, keys=None):
+    """The list's lines, at most WIDTH cells wide when it is given, each agent with its key when KEYS are."""
+    rows = [HEADER] + [(agent.state, agent.name, agent.where, *checkout(agent.path), ago(agent.since), agent.title)
+                       for agent in agents]
+    # A title or a directory can hold anything; the terminal gets only what it can print.
+    rows = [["".join(c if c.isprintable() else " " if c.isspace() else "?" for c in cell) for cell in row]
+            for row in rows]
+    widths = [max(cells(row[column]) for row in rows) for column in range(len(HEADER))]
+    margin = 4 if keys else 2
+    if width is not None:
+        # The repository and branch give way to the title, down to 8 cells each.
+        while margin + sum(widths[:-1]) + 2 * len(widths[:-1]) + min(widths[-1], 24) > width and max(widths[3:5]) > 8:
+            widths[3 if widths[3] > widths[4] else 4] -= 1
+    lines = []
+    for index, row in enumerate(rows):
+        text = "  ".join(fit(cell, size) for cell, size in zip(row, widths)).rstrip()
+        if width is not None:
+            text = fit(text, max(0, width - margin)).rstrip()
+        glyph, shade = agents[index - 1].glyph() if index else (" ", "2")
+        if color:
+            bold = "2" if not index else "1" if row[0] in ("needs", "done") else "0"
+            glyph, text = f"\033[{shade}m{glyph}\033[0m", f"\033[{bold}m{text}\033[0m"
+        key = "" if not keys else f"{keys[index - 1]} " if index else "  "
+        lines.append(f"{key}{glyph} {text}".rstrip())
+    return lines
+
+
+def show(agents, keys=None):
+    terminal = sys.stdout.isatty()
+    width = os.get_terminal_size(sys.stdout.fileno()).columns if terminal else None
+    print("\n".join(table(agents, width, terminal and not os.environ.get("NO_COLOR"), keys)))
+
+
+def pick(server):
+    """Show the list, and return the agent whose key is pressed, or None."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise Failure("pick needs a terminal")
+    # The header, the prompt, and a line for what doesn't fit.
+    room = max(1, os.get_terminal_size(sys.stdout.fileno()).lines - 3)
+    agents = server.agents[:min(room, len(KEYS))]
+    if agents:
+        show(agents, KEYS)
+        if len(agents) < len(server.agents):
+            print(f"  and {len(server.agents) - len(agents)} more, which `agents` lists")
+    print("Press the key at its left to go there, Enter for the first, q to close: " if agents
+          else f"{server.nothing()}; q to close: ", end="", flush=True)
+    before = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0, termios.TCSANOW)  # keeps a key typed before now
+        while True:
+            key = os.read(0, 64).decode("utf-8", "replace")
+            if key in ("", "q", "\x1b", "\x04"):
+                return None
+            index = 0 if key in ("\r", "\n") else KEYS.find(key) if len(key) == 1 else -1
+            if 0 <= index < len(agents):
+                return agents[index]
+    except KeyboardInterrupt:
+        return None
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, before)
+        print()
+
+
+def main():
+    command = sys.argv[1:]
+    if command in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if command not in ([], ["pick"], ["next"]):
+        print("usage: agents [pick | next]   (agents --help says more)", file=sys.stderr)
+        return 2
+    server = None
+    try:
+        server = Server()
+        if command == ["next"]:
+            agent = server.next()
+            if not agent:
+                return server.say(server.nothing())
+            server.go(agent)
+        elif command == ["pick"]:
+            agent = pick(server)
+            if agent:
+                server.go(agent)
+        elif server.agents:
+            show(server.agents)
+        else:
+            print(f"agents: {server.nothing()}", file=sys.stderr)
+        return 0
+    except Failure as failure:
+        if server:
+            return server.say(str(failure))
+        print(f"agents: {failure}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

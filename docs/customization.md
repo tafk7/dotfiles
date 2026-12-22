@@ -635,6 +635,63 @@ else
 fi
 ```
 
+## Agent list (agents)
+
+`bin/agents` lists the coding agents (Claude Code, Codex, OpenCode, pi) in
+every tmux session, the ones that need you first, and takes you to one:
+
+```bash
+agents          # the list, from a shell in tmux or outside it
+agents next     # to the next agent that needs you; again for the one after
+agents pick     # the list, then to the agent whose key you press
+```
+
+```text
+  STATE    AGENT   WHERE     REPOSITORY  BRANCH     LAST  TITLE
+◆ needs    claude  api:2.1   api         main       4m    Fix the flaky login test
+● done     codex   main:1.5  dotfiles    main       12m   Trim the startup path
+✻ idle     claude  main:1.2  dotfiles    fix/theme  1h    Vesper's border color
+✻ working  claude  api:1.1   api         feat/auth  now   Add token refresh
+```
+
+The rows are in the order of whose turn it is, yours at the top. `WHERE` is
+session:window.pane, so agents in one window differ by the last number, which
+`<prefix> q` shows on the panes; `*` marks the pane you are in. `LAST` is the
+time since the agent finished, asked, or began its turn (Codex: used a tool),
+and `TITLE` the title it gave its pane. `agents --help` explains each state.
+
+`agents next` goes to the pane of the agent that has waited longest for an
+answer, then of the one that finished first, in any session. One you leave
+unanswered comes round again after the others. When none is left it goes
+through the agents at rest in the window you are in, the last to finish first.
+That is for several agents in one window: the badge takes a finished agent as
+seen once you focus any pane of its window, so there `idle` can be a turn that
+has just ended. It never goes to an agent that is working, and says so when
+there is nobody to go to.
+
+The states are the [agent badge](../plugins/shared/README.md)'s. OpenCode and
+pi have no badge, so they are listed without a state and `next` passes them
+by; with the badge feature off, so is every agent.
+
+No key is bound. For the list in a popup on Ctrl+A then A, and the jump on
+Alt+Q, add either line to `~/.tmux.local.conf` and press `<prefix> r`:
+
+```bash
+bind a display-popup -E -w 90% -h 50% '"$DOTFILES_DIR/bin/agents" pick'
+bind -n M-q run-shell '"$DOTFILES_DIR/bin/agents" next'
+```
+
+Neither key does anything in tmux, or in the programs `keymap` covers; in Zsh,
+Alt+Q is `push-line`, which the second line takes. In the popup, press the key
+at the left of a row to go there, Enter for the first row, or `q` or Esc to
+close it.
+
+There is nothing else to turn off: `agents` runs only when you call it, and no
+shell or tmux server loads anything for it. To take a key back, delete its
+line and press `<prefix> r`; for Alt+Q, also run `tmux unbind -n M-q`, since a
+reload leaves it bound. `next` keeps where it has been in two options on the
+agents' panes, `@agents_went` and `@agents_due`, which go with the pane.
+
 ## Folder trust (agent-trust)
 
 Claude Code and Codex each ask before working in a folder you haven't
