@@ -11,6 +11,10 @@
     whitespace = fix,-indent-with-non-tab,trailing-space,cr-at-eol
     pager = delta
     autocrlf = input
+    # Git 2.36+: flush objects, refs, the index and derived metadata before
+    # reporting success. Full fsync also flushes the storage write cache.
+    fsync = all
+    fsyncMethod = fsync
 
 [color]
     ui = auto

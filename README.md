@@ -376,6 +376,10 @@ Machine-specific settings go in these files. None of them are tracked.
 - `~/.tmux.local.conf`: tmux options for this machine.
 - `~/.ssh/config.local` and `~/.ssh/config.d/*.conf`: SSH host overrides.
 
+The portable Git config uses full storage flushes for repository writes on
+Git 2.36 and newer. See [docs/git-durability.md](docs/git-durability.md) for
+coverage, storage assumptions, and local overrides.
+
 See [docs/customization.md](docs/customization.md) for these files and for
 adding tools, configs, and aliases.
 
