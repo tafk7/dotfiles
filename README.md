@@ -376,9 +376,9 @@ Machine-specific settings go in these files. None of them are tracked.
 - `~/.tmux.local.conf`: tmux options for this machine.
 - `~/.ssh/config.local` and `~/.ssh/config.d/*.conf`: SSH host overrides.
 
-The portable Git config uses full storage flushes for repository writes on
-Git 2.36 and newer. See [docs/git-durability.md](docs/git-durability.md) for
-coverage, storage assumptions, and local overrides.
+The portable Git config requests full storage flushes for selected repository
+files on Git 2.36 and newer. See [docs/git-durability.md](docs/git-durability.md)
+for coverage, branch-tip recovery, cost, and local overrides.
 
 See [docs/customization.md](docs/customization.md) for these files and for
 adding tools, configs, and aliases.
@@ -429,6 +429,7 @@ ls ~/.local/state/dotfiles/backups/   # configs replaced during setup
 |---|---|
 | [architecture](docs/architecture.md) | Shell layers, installation model, state, ownership |
 | [customization](docs/customization.md) | Adding tools, configs, aliases; local overrides; SSH and Git per machine |
+| [git-durability](docs/git-durability.md) | Repository flushes, branch-tip recovery, cost, and local overrides |
 | [maintenance](docs/maintenance.md) | Development workflow, updates, ownership, recovery |
 | [testing](docs/testing.md) | Test isolation, platform coverage, manual checklists |
 | [supply-chain](docs/supply-chain.md) | Download trust and replacement guarantees per component |

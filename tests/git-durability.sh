@@ -21,12 +21,27 @@ export GIT_AUTHOR_NAME='Durability Fixture' GIT_AUTHOR_EMAIL=fixture@example.inv
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 printf 'committed content\n' > sample.txt
 git add sample.txt 2>"$TEST_ROOT/git.err"
-git commit -q -m 'Record sample' 2>>"$TEST_ROOT/git.err"
+if command -v strace >/dev/null 2>&1; then
+    strace -f -qq -e trace=fsync,fdatasync -o "$TEST_ROOT/commit.trace" \
+        git commit -q -m 'Record sample' 2>>"$TEST_ROOT/git.err"
+    grep -Eq '(fsync|fdatasync)\([^)]*\)[[:space:]]*=[[:space:]]*0' "$TEST_ROOT/commit.trace" \
+        || fail 'git-durability-flush: commit made no successful flush call'
+    printf 'git-durability-flush: ok\n'
+else
+    git commit -q -m 'Record sample' 2>>"$TEST_ROOT/git.err"
+    printf 'SKIP: git-durability-flush (strace unavailable)\n'
+fi
 [[ ! -s "$TEST_ROOT/git.err" ]] || fail "Git rejected durability settings: $(cat "$TEST_ROOT/git.err")"
 assert_eq "$(git show HEAD:sample.txt)" 'committed content' "committed contents"
 git fsck --full >/dev/null
 
-# Durability is a default: a user's repository-specific choice still wins.
+# The user's local include follows the portable defaults and survives a render.
+git config --file "$HOME/.gitconfig.local" core.fsync committed
+assert_eq "$(git config --get core.fsync)" committed "user-local durability override"
+process_git_config "$ROOT/configs/gitconfig" "$HOME/.gitconfig" >/dev/null
+assert_eq "$(git config --get core.fsync)" committed "user-local override after reconciliation"
+
+# A repository-specific choice still wins over the user's local include.
 git config --local core.fsync none
 process_git_config "$ROOT/configs/gitconfig" "$HOME/.gitconfig" >/dev/null
 assert_eq "$(git config --get core.fsync)" none "repository override after reconciliation"
