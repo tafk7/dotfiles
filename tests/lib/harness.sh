@@ -68,7 +68,9 @@ fixture_system_path() {
 }
 
 fixture_cleanup() {
-    [[ -n "${TEST_ROOT:-}" && "$TEST_ROOT" == /tmp/* ]] && /bin/rm -rf -- "$TEST_ROOT"
+    if [[ -n "${TEST_ROOT:-}" && "$TEST_ROOT" == /tmp/* ]]; then
+        /bin/rm -rf -- "$TEST_ROOT"
+    fi
 }
 
 # The operation lock (lib/operation.sh) records each run's id: bookkeeping that
