@@ -7,7 +7,8 @@ bitmaps, and the commit graph are also selected for flushing.
 
 Git then renames the ref's lock file into place without flushing that rename.
 After a stop, the branch can still point to the previous commit while the new
-commit's objects remain intact and recoverable. This is a large improvement
+commit's objects should remain intact and recoverable. This reasoning covers
+ext4 and has not been tested with a real power cut. This is a large improvement
 over empty objects, but it does not guarantee that a reported commit remains
 the branch tip. If a commit disappears from the branch, look for dangling
 commits, inspect the candidate, and give the recovered commit a branch name:
