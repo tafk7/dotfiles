@@ -11,6 +11,10 @@
     whitespace = fix,-indent-with-non-tab,trailing-space,cr-at-eol
     pager = delta
     autocrlf = input
+    # Git 2.36+: flush objects, the index and new direct-ref contents.
+    # The final ref rename is not flushed; the branch can retain its old tip.
+    fsync = all
+    fsyncMethod = fsync
 
 [color]
     ui = auto
